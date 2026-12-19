@@ -1,87 +1,64 @@
 #!/usr/bin/env python3
 """
-WL69BN LoRa weather-station decoder.
+WL69BN LoRa weather-station decoder (authoritative).
 
-Decodes the cleartext region of the 43-byte LoRa payload broadcast by a
-WL69BN weather station (FCC ID WA5WL69BN, Fine-Offset family; SHT30 temp/RH +
-LTR390 UV/light + wind + rain). Device_ID 0x00003096, SensorType 0x69.
+Decodes the 43-byte LoRa payload broadcast by a WL69BN weather station
+(FCC ID WA5WL69BN; Fine-Offset WL69 family). The field layout and scaling below
+are taken directly from WeatherXM's open-source gateway firmware
+(github.com/WeatherXM/wg1200-firmware, main/ws/supported/ws_1001/ws_1001_decoders.cpp
+— whose own comment calls it "FineOffset WL69 weather station packets").
 
-Reverse-engineered by pairing over-the-air packets (captured on an Adafruit
-Feather M0 RFM95) against the sensor's own FTDI debug console (ground truth),
-matching packet counter byte[8] <-> console "PacketCnt". Every field below was
-validated to match the console exactly in the tested range.
+Key insight that unlocked full humidity: several fields are BIT-PACKED and share
+bytes. In particular byte[15] carries temperature's low nibble, humidity's high
+2 bits, and the 9th bits of wind speed/gust. Treating byte[15] as "temp low byte"
+is what made humidity undecodable earlier — it isn't a standalone byte.
+
+The trailing 18 bytes (25..42) are a NETWORK SIGNATURE, not encrypted data — all
+telemetry is in the clear. (The ws_1001 crypto keys in the vendor firmware are
+zero stubs and decryption returns false in the open edition.)
 
 ------------------------------------------------------------------------------
 LoRa PHY to receive it (SX127x / RFM95):
-    frequency   915 MHz   (US)
-    spreading   SF7
-    bandwidth   125 kHz
-    coding rate 4/5
-    sync word   0x12      (SX127x "private")
-    CRC         on
-    header      explicit
-    preamble    8
+    915 MHz · SF7 · BW 125 kHz · CR 4/5 · sync 0x12 · CRC on · explicit header · preamble 8
 ------------------------------------------------------------------------------
-Packet layout (43 bytes). Bytes 25-42 are an AES block / MIC and are ignored;
-all telemetry is in the clear in bytes 0-24.
+Field map (pl = payload bytes; fw = pl[1]; wind divisor = 2 if fw<0x40 else 10):
 
-  [0:2]   1B 41        frame header (fixed)
-  [2]     69           sensor type
-  [3:7]   00 00 30 96  device id (big-endian u32)
-  [8]     counter      increments +1 each transmit
-  [14:15] u16_be       temperature: degF = raw / 160   (degC = raw/288 - 17.78)
-  [16]    byte         humidity %RH = raw / 10   *
-  [17]    byte         wind speed  (console units)
-  [18]    byte         wind gust
-  [19]    byte         wind direction, degrees   **
-  [20:22] u16_be       light, lux
-  [22]    byte         UV index = raw / 10
-  [23:25] u16_be       rain, cumulative tipping-bucket count   ***
-
-  *   humidity LOW byte only. Full value is (RH*10) and byte[16] is its low
-      byte: exact below 25.5% RH, wraps above (27.6% -> 20, 28.0% -> 24). The
-      high bits are NOT a standalone cleartext byte (diffing MSB=0 vs MSB=1
-      packets found none) -- likely bit-packed or in the encrypted tail.
-      Treat humidity as reliable only < 25.5% until the MSB is located.
-  **  wind direction validated 153-187 deg. One byte can't hold >255 deg; a 9th
-      bit may live elsewhere. Re-verify with the vane pointed W/N.
-  *** rain is 2-byte big-endian [23:24], CONFIRMED by crossing 255: byte[23]
-      went 00->01 as the count passed 256 (0x011B = 283, console 284). The
-      mm-per-tip conversion is still unknown (console reports raw count).
+  [0:2]  1B 41            frame header
+  [2]    69               sensor type
+  [3:7]  u32 BE           device id (0x00003096)
+  [7:9]  u16 BE           packet counter
+  [9]    byte & 0x3F      tx power (fw>=0x40)
+  [11]   byte * 20        battery, millivolts   (0xFF = n/a)
+  temperature degF = ( ((pl[14]<<8|pl[15]) >> 4) )/10, signed 12-bit   (0x07FF err)
+  humidity   %RH  = ( (pl[15]<<8|pl[16]) & 0x03FF ) / 10               (0x03FF err)
+  wind speed m/s  = ( ((pl[15]&0x08)<<5) | pl[17] ) / wind_div         (0x01FF err)
+  wind gust  m/s  = ( ((pl[15]&0x04)<<6) | pl[18] ) / wind_div         (0x01FF err)
+  wind dir   deg  = pl[19] | ((pl[20]&0x80)<<1), 9-bit                 (0x01FF err)
+  illuminance lux = ( (pl[20]&0x7F)<<8 | pl[21] ) * 10                 (0x7FFF err)
+  solar  W/m2     = lux * 0.007892   ( = lux / 126.7 )
+  uv index        = pl[22] * 0.1
+  rain mm         = (pl[23]<<8 | pl[24]) * 0.254   (0.254 mm/tick = 0.01 in)
 ------------------------------------------------------------------------------
 """
 
-# Expected constants for sanity-checking a frame belongs to this sensor.
-WL69_HEADER   = (0x1B, 0x41)
-WL69_TYPE     = 0x69
+WL69_HEADER    = (0x1B, 0x41)
+WL69_TYPE      = 0x69
 WL69_DEVICE_ID = 0x00003096
 
-# LoRa PHY params (handy for configuring a receiver programmatically)
 PHY = {
-    "freq_hz": 915_000_000,
-    "spreading_factor": 7,
-    "bandwidth_hz": 125_000,
-    "coding_rate_denom": 5,   # 4/5
-    "sync_word": 0x12,
-    "crc": True,
-    "preamble": 8,
+    "freq_hz": 915_000_000, "spreading_factor": 7, "bandwidth_hz": 125_000,
+    "coding_rate_denom": 5, "sync_word": 0x12, "crc": True, "preamble": 8,
 }
 
 
-def _u16_be(b, i):
+def _u16(b, i):
     return (b[i] << 8) | b[i + 1]
 
 
 def decode(payload):
-    """
-    Decode a WL69 LoRa payload.
-
-    `payload` may be raw bytes/bytearray/list[int], or a hex string like
-    "1B 41 69 ..." (spaces optional).
-
-    Returns a dict of decoded fields. Raises ValueError if the frame is too
-    short. `valid` is True when header/type/device id match this sensor.
-    """
+    """Decode a WL69 payload (bytes / list[int] / hex string). Returns a dict;
+    fields reading their error sentinel come back as None. `valid` is True when
+    header/type/device-id match this sensor."""
     if isinstance(payload, str):
         payload = bytes.fromhex(payload.replace(" ", ""))
     b = list(payload)
@@ -89,48 +66,61 @@ def decode(payload):
         raise ValueError(f"payload too short: {len(b)} bytes (need >= 25)")
 
     device_id = (b[3] << 24) | (b[4] << 16) | (b[5] << 8) | b[6]
-    valid = (
-        (b[0], b[1]) == WL69_HEADER
-        and b[2] == WL69_TYPE
-        and device_id == WL69_DEVICE_ID
-    )
+    valid = (b[0], b[1]) == WL69_HEADER and b[2] == WL69_TYPE and device_id == WL69_DEVICE_ID
 
-    temp_raw = _u16_be(b, 14)
+    fw = b[1]
+    wdiv = 2.0 if fw < 0x40 else 10.0
+
+    traw = (_u16(b, 14) >> 4)
+    if traw == 0x07FF:
+        temp_f = None
+    elif traw & 0x0800:                       # signed 12-bit
+        temp_f = ((traw | 0xF000) - 0x10000) / 10.0
+    else:
+        temp_f = traw / 10.0
+
+    hraw = _u16(b, 15) & 0x03FF
+    humidity = None if hraw == 0x03FF else round(hraw / 10.0, 1)
+
+    wsraw = ((b[15] & 0x08) << 5) | b[17]
+    wind_speed = None if wsraw == 0x01FF else round(wsraw / wdiv, 1)
+    wgraw = ((b[15] & 0x04) << 6) | b[18]
+    wind_gust = None if wgraw == 0x01FF else round(wgraw / wdiv, 1)
+
+    wdir = b[19] | ((b[20] & 0x80) << 1)
+    wind_dir = None if wdir == 0x01FF else wdir
+
+    iraw = ((b[20] & 0x7F) << 8) | b[21]
+    lux = None if iraw == 0x7FFF else iraw * 10
+    solar = None if lux is None else round(lux * 0.007892, 2)
+
     return {
         "valid": valid,
         "device_id": f"0x{device_id:08X}",
-        "counter": b[8],
-        "temp_f": round(temp_raw / 160.0, 2),
-        "temp_c": round(temp_raw / 288.0 - 17.78, 2),
-        "humidity_pct": round(b[16] / 10.0, 1),
-        "wind_speed": b[17],
-        "wind_gust": b[18],
-        "wind_dir_deg": b[19],
-        "light_lux": _u16_be(b, 20),
-        "uv_index": round(b[22] / 10.0, 1),
-        "rain_count": _u16_be(b, 23),
+        "counter": _u16(b, 7),
+        "temp_f": None if temp_f is None else round(temp_f, 1),
+        "temp_c": None if temp_f is None else round((temp_f - 32) * 5 / 9, 1),
+        "humidity_pct": humidity,
+        "wind_speed_ms": wind_speed,
+        "wind_gust_ms": wind_gust,
+        "wind_dir_deg": wind_dir,
+        "lux": lux,
+        "solar_wm2": solar,
+        "uv_index": round(b[22] * 0.1, 1),
+        "rain_mm": round(_u16(b, 23) * 0.254, 2),
+        "battery_mv": None if b[11] == 0xFF else b[11] * 20,
     }
 
 
-# Captured regression samples (packet, expected console readings) used to
-# validate the decoder. Format: (hex_payload, {field: value, ...})
+# (hex payload, expected subset) — real captures spanning the humidity range
 SAMPLES = [
-    ("1B 41 69 00 00 30 96 00 03 06 39 2F 02 02 30 90 D7 12 33 AA 00 10 00 00 02",
-     {"counter": 3, "humidity_pct": 21.5, "wind_speed": 18, "wind_gust": 51,
-      "wind_dir_deg": 170, "light_lux": 16, "uv_index": 0.0, "rain_count": 2}),
-    ("1B 41 69 00 00 30 96 00 06 0C 39 2F 02 02 30 90 D4 00 00 AB 0B 2A 15 00 10",
-     {"counter": 6, "light_lux": 2858, "uv_index": 2.1}),
-    ("1B 41 69 00 00 30 96 00 07 0E 39 2F 02 02 30 B0 D3 00 00 AA 17 84 2E 00 10",
-     {"counter": 7, "temp_f": 77.9, "light_lux": 6020, "uv_index": 4.6}),
-    ("1B 41 69 00 00 30 96 00 17 00 39 2F 02 04 31 D0 94 00 00 00 00 00 00 00 00",
-     {"counter": 0x17, "temp_f": 79.7, "humidity_pct": 14.8}),
-    # High wind: speed 28, gust 102, dir 187 (console-matched)
-    ("1B 41 69 00 00 30 96 00 46 14 39 93 02 18 29 91 14 1C 66 BB 00 07 00 00 47",
-     {"counter": 0x46, "wind_speed": 28, "wind_gust": 102, "wind_dir_deg": 187}),
-    # Rain past 255: [23:24]=0x011B=283 (console 284); gust 45, dir 157, temp 67.5, RH 19.6
+    ("1B 41 69 00 00 30 96 00 06 14 89 8E 02 02 2A D3 A4 00 00 14 00 0A 00 00 00",
+     {"temp_f": 68.5, "humidity_pct": 93.2}),                       # MSB=3 (huff)
+    ("1B 41 69 00 00 30 96 00 01 14 39 8F 02 02 2D D3 00 00 00 00 00 01 00 00 00",
+     {"temp_f": 73.3, "humidity_pct": 76.8}),                       # boundary
     ("1B 41 69 00 00 30 96 00 49 14 39 96 02 18 2A 30 C4 00 2D 9D 00 01 00 01 1B",
-     {"counter": 0x49, "rain_count": 283, "wind_gust": 45, "wind_dir_deg": 157,
-      "temp_f": 67.5, "humidity_pct": 19.6}),
+     {"temp_f": 67.5, "humidity_pct": 19.6, "wind_gust_ms": 4.5,
+      "wind_dir_deg": 157, "rain_mm": 71.88}),                      # MSB=0 + rain 283 ticks
 ]
 
 
@@ -143,9 +133,9 @@ def _selftest():
                 ok = False
                 print(f"  MISMATCH {k}: got {got[k]} expected {v}")
         print(f"cnt={got['counter']:>3} T={got['temp_f']}F RH={got['humidity_pct']}% "
-              f"wind={got['wind_speed']}/{got['wind_gust']}@{got['wind_dir_deg']} "
-              f"lux={got['light_lux']} uv={got['uv_index']} rain={got['rain_count']} "
-              f"valid={got['valid']}")
+              f"wind={got['wind_speed_ms']}/{got['wind_gust_ms']}m/s@{got['wind_dir_deg']} "
+              f"lux={got['lux']} solar={got['solar_wm2']} uv={got['uv_index']} "
+              f"rain={got['rain_mm']}mm batt={got['battery_mv']}mV valid={got['valid']}")
     print("SELFTEST", "PASS" if ok else "FAIL")
 
 

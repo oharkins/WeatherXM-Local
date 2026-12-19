@@ -349,15 +349,25 @@
       <span class="k">The humidity that only half-yielded</span>
       <p>Humidity's high bits live in that encrypted tail, not the clear — and I proved it with a controlled test: huff the sensor up to 95%, then watch it decay for five minutes. The low byte <em>sawtoothed</em> — counting down, snapping back to 255 at each boundary — and no cleartext byte ever stepped with it. But reconstructing the high bits from those wraps reproduced the real curve <em>dead-on</em> against the display. So full humidity isn't decodable per packet, yet it's perfectly <em>trackable</em>. Rather than publish a wrong number, I switched the entity off and wrote the tracker down for later.</p>
     </div>
-    <p>A dive into the gateway's own firmware dump confirmed the shape of everything — the field names (<code>solar_irradiance</code>, <code>precipitation_rate</code>, <code>humidity</code>), the exact m/s wind format, the integer humidity display. But the crypto is stock mbedTLS and the AES key isn't a string you can grep. That's a Ghidra afternoon for another day.</p>
+    <p>A dive into the gateway's own firmware dump confirmed the shape of everything — the field names (<code>solar_irradiance</code>, <code>precipitation_rate</code>, <code>humidity</code>), the exact m/s wind format, the integer humidity display. But the crypto is stock mbedTLS and the AES key isn't a string you can grep. That looked like a Ghidra afternoon for another day.</p>
+  </section>
+
+  <section>
+    <h2><span class="num mono">8</span> The vendor handed me the answer</h2>
+    <p>Then the twist that made the Ghidra afternoon unnecessary: <strong>WeatherXM — whose stations are this exact Fine-Offset hardware — publishes their gateway firmware open source.</strong> Their <code>ws_1001</code> decoder (its own comment: "FineOffset WL69 weather station packets") is the Rosetta Stone in C, and it overturned two of my conclusions:</p>
+    <ul>
+      <li><strong>Humidity was never encrypted.</strong> It's a 10-bit value whose high 2 bits are <em>bit-packed into the low bits of byte[15]</em> — the byte I'd written off as "temperature's low byte." That's exactly why my diffs never found a clean high byte: byte[15] moves with temperature too. <code>((pl[15]&lt;&lt;8 | pl[16]) &amp; 0x3FF) / 10</code> — full range, no key, no tracking.</li>
+      <li><strong>The "encrypted tail" is a signature, not data.</strong> The open-edition keys are zero stubs and decryption is disabled; those trailing 18 bytes just authenticate the packet to WeatherXM's network. Every reading was in the clear the entire time.</li>
+    </ul>
+    <p>The source closed the rest, too: wind direction carries a 9th bit (byte[20]'s high bit — my &gt;255° blind spot), rain is <strong>0.254 mm per tick</strong> (0.01″), and byte[11] is <strong>battery voltage</strong> — which finally explained the relentless reboots: the station was browning out on weak cells. Humidity went back on. Nothing's left open on the decode.</p>
   </section>
 
   <hr>
 
   <section>
     <h3>What I'd tell myself at the start</h3>
-    <p><strong>The plaintext you already have is the exploit.</strong> Two screens — the sensor's debug console and the vendor's base station — did the real work; ground truth beats cleverness every time. <strong>When the hardware is "impossible," it's the wires</strong> — three microcontrollers "failed" before a fresh breadboard fixed everything in one read. <strong>Don't fight the framework</strong>: ESPHome was the "correct" choice and it fought back; the dumb, proven path shipped in an hour. And <strong>getting a number isn't getting it right</strong> — the quiet half of this project was scale factors, caught only by cross-checking a second source.</p>
-    <p>The station is free, the data is local, and it's on a dashboard I built: temperature, wind (m/s), direction, true lux, solar W/m², UV, rain, signal. A few honest asterisks remain — humidity (trackable, off for now), the rain bucket size (provisional), and the AES key (a Ghidra someday) — but the next cold front shows up on my wall, not someone else's cloud.</p>
+    <p><strong>The plaintext you already have is the exploit.</strong> Two screens — the sensor's debug console and the vendor's base station — did the real work; ground truth beats cleverness every time. <strong>When the hardware is "impossible," it's the wires</strong> — three microcontrollers "failed" before a fresh breadboard fixed everything in one read. <strong>Don't fight the framework</strong>: ESPHome was the "correct" choice and it fought back; the dumb, proven path shipped in an hour. <strong>Getting a number isn't getting it right</strong> — the quiet half of this was scale factors, caught only by cross-checking a second source. And the one that stings: <strong>check whether someone already open-sourced it.</strong> Days of bit-diffing and crypto dead-ends collapsed into reading one C file WeatherXM had published all along.</p>
+    <p>The station is free, the data is local, and it's on a dashboard I built: temperature, humidity, wind (m/s), direction, true lux, solar W/m², UV, rain (mm), battery, signal — every field authoritative. The next cold front shows up on my wall, not someone else's cloud.</p>
   </section>
 
 </main>

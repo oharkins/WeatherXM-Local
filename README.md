@@ -6,8 +6,9 @@ wind + rain) with an **independent ESP8266/ESP32 + RFM9x receiver**, so the data
 goes straight to a **local Home Assistant** (via ESPHome) instead of the
 vendor's Seeed gateway + ThingsBoard cloud.
 
-Status: **receiving, decoded, and validated end-to-end.** ESPHome config ready to
-flash; humidity high-byte is the one open decode item.
+Status: **fully decoded and live in Home Assistant** via a direct arduino-LoRa →
+MQTT bridge (ESP8266 + RFM9x). Every field is authoritative — the layout was
+confirmed against WeatherXM's open-source gateway firmware.
 
 ## LoRa PHY (how to receive it)
 
@@ -30,26 +31,27 @@ clear in bytes 0–24. See `decoder/wl69_decoder.py` (`python3 wl69_decoder.py`
 runs a self-test against captured samples).
 
 ```
-[0:2] 1B 41       frame header (fixed)
-[2]   69          sensor type
-[3:7] 00 00 30 96 device id
-[8]   counter     +1 per transmit
-[14:15] u16_be    temp °F = raw/160     (°C = raw/288 − 17.78)
-[16]  byte        humidity low byte of (RH*10)   *
-[17]  byte        wind speed
-[18]  byte        wind gust
-[19]  byte        wind direction °        **
-[20:22] u16_be    light (lux)
-[22]  byte        UV index = raw/10
-[23:25] u16_be    rain, cumulative bucket count   ***
+[0:2]  1B 41        frame header          [2] 69 sensor type   [3:7] device id
+[7:9]  counter       [9] tx power(&0x3F)   [11] battery = byte × 20 mV
+temperature °F = ((pl[14]<<8|pl[15]) >> 4) / 10   (signed 12-bit)
+humidity   %RH = ((pl[15]<<8|pl[16]) & 0x03FF) / 10         ← high 2 bits in pl[15]!
+wind speed m/s = (((pl[15]&0x08)<<5) | pl[17]) / 10         (/2 if fw<0x40)
+wind gust  m/s = (((pl[15]&0x04)<<6) | pl[18]) / 10
+wind dir   deg = pl[19] | ((pl[20]&0x80)<<1)                (9-bit)
+illuminance lx = ((pl[20]&0x7F)<<8 | pl[21]) × 10
+solar     W/m² = lux × 0.007892   (= lux / 126.7)
+uv index       = pl[22] × 0.1
+rain mm        = (pl[23]<<8 | pl[24]) × 0.254   (0.254 mm/tick)
+tail [25:42]   = network signature (NOT encrypted data)
 ```
-\* humidity: byte[16] is the LOW byte of (RH×10) — exact below 25.5 %, wraps above
-(27.6 %→20, 28.0 %→24). The high bits are **not** a standalone cleartext byte
-(diffed MSB=0 vs MSB=1 packets, none found) — bit-packed or in the encrypted
-tail. Reliable only <25.5 % until located.
-\** wind dir validated 153–187°; one byte can't hold >255° — re-verify W/N.
-\*** rain = 2-byte big-endian **CONFIRMED** by crossing 255 (byte[23] 00→01 at
-count 256; 0x011B=283, console 284). mm-per-tip conversion unknown.
+Field layout confirmed against WeatherXM's open-source gateway firmware
+([wg1200-firmware](https://github.com/WeatherXM/wg1200-firmware), `ws_1001` =
+"FineOffset WL69"). Several fields are **bit-packed** and share bytes — notably
+**byte[15]** carries temperature's low nibble, humidity's high 2 bits, and the
+9th bits of wind speed/gust. Mistaking it for a plain "temp low byte" is what
+made humidity look undecodable; it was in the clear all along. The 18-byte tail
+is a **network signature**, not encryption (the firmware's `ws_1001` keys are
+zero stubs and decryption is disabled in the open edition).
 
 Decode was validated by pairing over-the-air packets (byte[8]) against the
 sensor's own FTDI debug console (`PacketCnt`) at 9600 baud — the console is the
@@ -89,17 +91,17 @@ ground-truth Rosetta Stone.
   breadboard/wires fixed it instantly. Floating-MISO / 0x00↔0xFF / "no shared
   ground" symptoms across multiple MCUs → suspect the breadboard/wires first.
 
-## Status & open items
+## Status
 
-Receiving and decoding end-to-end (WL69 → ESP8266 + RFM9x → `wl69_decoder` →
-structured values). ESPHome config ready to flash.
+Receiving, fully decoded, and live in Home Assistant
+(WL69 → ESP8266 + RFM9x → `firmware/wl69_mqtt_8266` → MQTT → HA). All fields are
+authoritative per the WeatherXM WG1200 source: temperature, humidity (full range),
+wind speed/gust (m/s), direction, illuminance, solar W/m², UV, rain (mm), battery,
+RSSI. Nothing open on the decode.
 
-Open:
-- **Humidity MSB** — exact below 25.5% RH; the high bit above that isn't located
-  in cleartext (bit-packed or in the AES tail).
-- **Rain mm-per-tip** and **wind-speed unit** — raw counts are correct, just need
-  the vendor scale factors to label units.
-
-The ESPHome `sx127x` component is built into ESPHome core (PR #7490) — the config
-needs a recent ESPHome. If `sx127x` is unknown, update ESPHome or pull it with
-`external_components: [{ source: github://pr#7490, components: [sx127x] }]`.
+Notes:
+- The ESPHome variant (`esphome/wl69-weather.yaml`) is kept for reference but the
+  `sx127x` component's packet interrupt doesn't fire on ESP8266 — the arduino-LoRa
+  MQTT bridge is the working path. ESP32 may work with ESPHome if you prefer it.
+- `firmware/wl69_mqtt_8266/arduino_secrets.h` (WiFi/MQTT creds) is gitignored;
+  copy the `.example` to set yours.
