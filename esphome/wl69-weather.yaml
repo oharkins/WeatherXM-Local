@@ -52,10 +52,12 @@ wifi:
 
 captive_portal:
 
-external_components:
-  - source: github://swoboda1337/esphome-components@main
-    components: [ sx127x ]
-    refresh: 1d
+# sx127x is built into ESPHome core (merged via PR #7490). No external_components
+# needed. If your ESPHome is too old and `sx127x` is unknown, either update
+# ESPHome, or pull the PR with:
+#   external_components:
+#     - source: github://pr#7490
+#       components: [ sx127x ]
 
 # SPI bus (ESP8266 HSPI pins are fixed)
 spi:
@@ -67,13 +69,14 @@ sx127x:
   cs_pin: GPIO15
   rst_pin: GPIO16
   dio0_pin: GPIO5
-  frequency: 915000000
+  frequency: 915.0MHz
   modulation: LORA
   rx_start: true            # keep the radio in continuous receive
-  bandwidth: 125_0kHz       # 125 kHz  (verify enum format vs component README)
+  bandwidth: 125_0kHz       # 125 kHz
   spreading_factor: 7
   coding_rate: CR_4_5
   preamble_size: 8
+  payload_length: 0         # 0 = variable length / explicit header
   sync_value: 0x12          # SX127x "private" sync word
   crc_enable: true
   on_packet:

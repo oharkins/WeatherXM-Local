@@ -99,5 +99,7 @@ Open:
   in cleartext (bit-packed or in the AES tail).
 - **Rain mm-per-tip** and **wind-speed unit** — raw counts are correct, just need
   the vendor scale factors to label units.
-- **`sx127x` ESPHome key names** — radio-config block was written from the
-  swoboda1337 component; verify against its README if the build complains.
+
+The ESPHome `sx127x` component is built into ESPHome core (PR #7490) — the config
+needs a recent ESPHome. If `sx127x` is unknown, update ESPHome or pull it with
+`external_components: [{ source: github://pr#7490, components: [sx127x] }]`.
