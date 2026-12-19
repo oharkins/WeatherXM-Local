@@ -109,8 +109,11 @@ void sendDiscovery() {
   mqtt.setBufferSize(512);
   haSensor("sensor", "temperature", "Temperature", T_TEMP,
            "\"unit_of_meas\":\"\\u00b0F\",\"dev_cla\":\"temperature\",\"stat_cla\":\"measurement\"");
-  haSensor("sensor", "humidity", "Humidity", T_HUM,
-           "\"unit_of_meas\":\"%\",\"dev_cla\":\"humidity\",\"stat_cla\":\"measurement\"");
+  // Humidity entity intentionally REMOVED: full RH needs the high byte, which
+  // lives in the encrypted tail and isn't decodable yet (only <25.5% is correct).
+  // Publish an empty retained config to DELETE any previously-discovered entity.
+  mqtt.publish("homeassistant/sensor/wl69_weather_humidity/config", "", true);
+  delay(40);
   // wind speed/gust in m/s (confirmed against the base-station display)
   haSensor("sensor", "wind_speed", "Wind Speed", T_WSPD,
            "\"unit_of_meas\":\"m/s\",\"dev_cla\":\"wind_speed\",\"stat_cla\":\"measurement\"");
@@ -193,7 +196,7 @@ void handlePacket(int sz) {
                 temp_f, humidity, wspeed, wgust, wdir, lux, uv, rain, rssi);
 
   pub(T_TEMP,  String(temp_f, 1));
-  pub(T_HUM,   String(humidity, 1));
+  // humidity NOT published — see sendDiscovery() (MSB in encrypted tail, undecoded)
   pub(T_WSPD,  String(wspeed, 1));
   pub(T_WGUST, String(wgust, 1));
   pub(T_WDIR,  String(wdir));
