@@ -72,6 +72,7 @@ const char* T_WSPD   = BASE "wind_speed";
 const char* T_WGUST  = BASE "wind_gust";
 const char* T_WDIR   = BASE "wind_dir";
 const char* T_LUX    = BASE "illuminance";
+const char* T_SOLAR  = BASE "solar";
 const char* T_UV     = BASE "uv_index";
 const char* T_RAIN   = BASE "rain";
 const char* T_RSSI   = BASE "rssi";
@@ -123,6 +124,8 @@ void sendDiscovery() {
            "\"unit_of_meas\":\"\\u00b0\",\"icon\":\"mdi:compass\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "illuminance", "Illuminance", T_LUX,
            "\"unit_of_meas\":\"lx\",\"dev_cla\":\"illuminance\",\"stat_cla\":\"measurement\"");
+  haSensor("sensor", "solar", "Solar Radiation", T_SOLAR,
+           "\"unit_of_meas\":\"W/m\\u00b2\",\"dev_cla\":\"irradiance\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "uv_index", "UV Index", T_UV,
            "\"icon\":\"mdi:weather-sunny-alert\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "rain", "Rain Count", T_RAIN,
@@ -188,18 +191,21 @@ void handlePacket(int sz) {
   float wspeed  = d[17] / 10.0f;                // m/s  (confirmed vs display: byte 10 -> 1.0 m/s)
   float wgust   = d[18] / 10.0f;                // m/s
   int   wdir    = d[19];
-  uint16_t lux  = ((uint16_t)d[20] << 8) | d[21];
+  uint16_t lraw = ((uint16_t)d[20] << 8) | d[21];   // raw ~0.1-lux units
+  uint32_t lux  = (uint32_t)lraw * 10;              // true lux
+  float   solar = lraw / 12.67f;                    // W/m²  (Fine Offset: lux = W/m² * 126.7)
   float uv      = d[22] / 10.0f;
   uint16_t rain = ((uint16_t)d[23] << 8) | d[24];
 
-  Serial.printf("RX T=%.1fF RH=%.1f%% wind=%.1f/%.1fm/s@%d lux=%u uv=%.1f rain=%u rssi=%d\n",
-                temp_f, humidity, wspeed, wgust, wdir, lux, uv, rain, rssi);
+  Serial.printf("RX T=%.1fF RH=%.1f%% wind=%.1f/%.1fm/s@%d lux=%lu solar=%.1f uv=%.1f rain=%u rssi=%d\n",
+                temp_f, humidity, wspeed, wgust, wdir, (unsigned long)lux, solar, uv, rain, rssi);
 
   pub(T_TEMP,  String(temp_f, 1));
   // humidity NOT published — see sendDiscovery() (MSB in encrypted tail, undecoded)
   pub(T_WSPD,  String(wspeed, 1));
   pub(T_WGUST, String(wgust, 1));
   pub(T_WDIR,  String(wdir));
+  pub(T_SOLAR, String(solar, 1));
   pub(T_LUX,   String(lux));
   pub(T_UV,    String(uv, 1));
   pub(T_RAIN,  String(rain));
