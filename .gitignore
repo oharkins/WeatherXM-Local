@@ -4,6 +4,9 @@ reference/*.bin
 # ESPHome real secrets (keep the .example)
 esphome/secrets.yaml
 
+# Arduino real secrets (keep the .example)
+arduino_secrets.h
+
 # Python
 __pycache__/
 *.pyc

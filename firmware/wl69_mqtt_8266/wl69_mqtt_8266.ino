@@ -38,15 +38,16 @@
 #include <PubSubClient.h>
 #include <SPI.h>
 #include <LoRa.h>
+#include "arduino_secrets.h"   // gitignored: SECRET_WIFI_PASS / SECRET_MQTT_USER / SECRET_MQTT_PASS
 
-// ============== CONFIG — EDIT THESE ==============
-const char* WIFI_SSID = "smarthome";
-const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";      // <-- fill in
+// ============== CONFIG ==============
+const char* WIFI_SSID = "smarthome";          // not secret
+const char* WIFI_PASS = SECRET_WIFI_PASS;
 
 const char* MQTT_BROKER = "10.58.82.15";           // your Mosquitto (same broker as the Opta)
 const int   MQTT_PORT   = 1883;
-const char* MQTT_USER   = "YOUR_MQTT_USER";        // <-- create a user for this device
-const char* MQTT_PASS   = "YOUR_MQTT_PASSWORD";    // <-- fill in
+const char* MQTT_USER   = SECRET_MQTT_USER;
+const char* MQTT_PASS   = SECRET_MQTT_PASS;
 
 // Device identity (Home Assistant)
 const char* DEVICE_NAME = "WL69 Weather Station";
@@ -110,11 +111,11 @@ void sendDiscovery() {
            "\"unit_of_meas\":\"\\u00b0F\",\"dev_cla\":\"temperature\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "humidity", "Humidity", T_HUM,
            "\"unit_of_meas\":\"%\",\"dev_cla\":\"humidity\",\"stat_cla\":\"measurement\"");
-  // wind speed/gust: unit unknown -> plain numeric sensor with icon (set unit once confirmed)
+  // wind speed/gust in m/s (confirmed against the base-station display)
   haSensor("sensor", "wind_speed", "Wind Speed", T_WSPD,
-           "\"icon\":\"mdi:weather-windy\",\"stat_cla\":\"measurement\"");
+           "\"unit_of_meas\":\"m/s\",\"dev_cla\":\"wind_speed\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "wind_gust", "Wind Gust", T_WGUST,
-           "\"icon\":\"mdi:weather-windy-variant\",\"stat_cla\":\"measurement\"");
+           "\"unit_of_meas\":\"m/s\",\"dev_cla\":\"wind_speed\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "wind_dir", "Wind Direction", T_WDIR,
            "\"unit_of_meas\":\"\\u00b0\",\"icon\":\"mdi:compass\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "illuminance", "Illuminance", T_LUX,
@@ -169,6 +170,9 @@ void handlePacket(int sz) {
   int n = 0;
   while (LoRa.available() && n < (int)sizeof(d)) d[n++] = (uint8_t)LoRa.read();
   int rssi = LoRa.packetRssi();
+  // DIAGNOSTIC: full raw hex (for humidity-MSB hunt). Harmless; remove later.
+  { String hx; char b[4]; for (int i = 0; i < n; i++) { sprintf(b, "%02X ", d[i]); hx += b; }
+    Serial.print(F("RAW ")); Serial.println(hx); }
   if (n < 25) return;
 
   // validate frame + device id
@@ -177,21 +181,21 @@ void handlePacket(int sz) {
   if (id != WL69_DEVICE_ID) return;
 
   float temp_f  = (((uint16_t)d[14] << 8) | d[15]) / 160.0f;
-  float humidity = d[16] / 10.0f;               // low byte: exact < 25.5% RH
-  int   wspeed  = d[17];
-  int   wgust   = d[18];
+  float humidity = d[16] / 10.0f;               // low byte only: exact < 25.5% RH (MSB in encrypted tail)
+  float wspeed  = d[17] / 10.0f;                // m/s  (confirmed vs display: byte 10 -> 1.0 m/s)
+  float wgust   = d[18] / 10.0f;                // m/s
   int   wdir    = d[19];
   uint16_t lux  = ((uint16_t)d[20] << 8) | d[21];
   float uv      = d[22] / 10.0f;
   uint16_t rain = ((uint16_t)d[23] << 8) | d[24];
 
-  Serial.printf("RX T=%.1fF RH=%.1f%% wind=%d/%d@%d lux=%u uv=%.1f rain=%u rssi=%d\n",
+  Serial.printf("RX T=%.1fF RH=%.1f%% wind=%.1f/%.1fm/s@%d lux=%u uv=%.1f rain=%u rssi=%d\n",
                 temp_f, humidity, wspeed, wgust, wdir, lux, uv, rain, rssi);
 
   pub(T_TEMP,  String(temp_f, 1));
   pub(T_HUM,   String(humidity, 1));
-  pub(T_WSPD,  String(wspeed));
-  pub(T_WGUST, String(wgust));
+  pub(T_WSPD,  String(wspeed, 1));
+  pub(T_WGUST, String(wgust, 1));
   pub(T_WDIR,  String(wdir));
   pub(T_LUX,   String(lux));
   pub(T_UV,    String(uv, 1));
