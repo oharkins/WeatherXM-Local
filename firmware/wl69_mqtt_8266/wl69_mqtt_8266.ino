@@ -176,9 +176,6 @@ void handlePacket(int sz) {
   int n = 0;
   while (LoRa.available() && n < (int)sizeof(d)) d[n++] = (uint8_t)LoRa.read();
   int rssi = LoRa.packetRssi();
-  // DIAGNOSTIC: full raw hex (for humidity-MSB hunt). Harmless; remove later.
-  { String hx; char b[4]; for (int i = 0; i < n; i++) { sprintf(b, "%02X ", d[i]); hx += b; }
-    Serial.print(F("RAW ")); Serial.println(hx); }
   if (n < 25) return;
 
   // validate frame + device id
