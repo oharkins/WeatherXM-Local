@@ -1,0 +1,343 @@
+<title>Decoding the Sky — Reverse-Engineering a LoRa Weather Station</title>
+<style>
+  :root {
+    --ground: #f6f4ef;
+    --surface: #fffefb;
+    --ink: #1b1f24;
+    --muted: #5c636d;
+    --hair: #e2ddd3;
+    --accent: #0f9384;
+    --accent-soft: rgba(15,147,132,0.12);
+    --dead: #bb4b38;
+    /* categorical field colors (packet viz) */
+    --c-meta: #8a95a3;
+    --c-id: #5f87b0;
+    --c-count: #8a79c4;
+    --c-temp: #cf7f2e;
+    --c-humid: #3686c6;
+    --c-wind: #0f9384;
+    --c-light: #c0992b;
+    --c-uv: #ad4f9e;
+    --c-rain: #3f9456;
+    --c-enc: #bb4b38;
+    --maxw: 44rem;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #0f1216;
+      --surface: #171b21;
+      --ink: #e7e9ec;
+      --muted: #929aa6;
+      --hair: #262c34;
+      --accent: #33d2bd;
+      --accent-soft: rgba(51,210,189,0.14);
+      --dead: #e2735d;
+      --c-meta: #7d8794;
+      --c-id: #6f9bca;
+      --c-count: #a594e6;
+      --c-temp: #e2993f;
+      --c-humid: #4f9fe0;
+      --c-wind: #33d2bd;
+      --c-light: #d8b545;
+      --c-uv: #cc70bc;
+      --c-rain: #52b56e;
+      --c-enc: #e2735d;
+    }
+  }
+  :root[data-theme="light"] {
+    --ground:#f6f4ef;--surface:#fffefb;--ink:#1b1f24;--muted:#5c636d;--hair:#e2ddd3;
+    --accent:#0f9384;--accent-soft:rgba(15,147,132,0.12);--dead:#bb4b38;
+    --c-meta:#8a95a3;--c-id:#5f87b0;--c-count:#8a79c4;--c-temp:#cf7f2e;--c-humid:#3686c6;
+    --c-wind:#0f9384;--c-light:#c0992b;--c-uv:#ad4f9e;--c-rain:#3f9456;--c-enc:#bb4b38;
+  }
+  :root[data-theme="dark"] {
+    --ground:#0f1216;--surface:#171b21;--ink:#e7e9ec;--muted:#929aa6;--hair:#262c34;
+    --accent:#33d2bd;--accent-soft:rgba(51,210,189,0.14);--dead:#e2735d;
+    --c-meta:#7d8794;--c-id:#6f9bca;--c-count:#a594e6;--c-temp:#e2993f;--c-humid:#4f9fe0;
+    --c-wind:#33d2bd;--c-light:#d8b545;--c-uv:#cc70bc;--c-rain:#52b56e;--c-enc:#e2735d;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+    font-size: 18px;
+    line-height: 1.72;
+    -webkit-font-smoothing: antialiased;
+  }
+  .sans { font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  .mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono", monospace; }
+
+  .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 1.25rem; }
+  .wide { max-width: 60rem; margin: 0 auto; padding: 0 1.25rem; }
+
+  /* ---- header ---- */
+  header.hero { padding: 4.5rem 0 2.25rem; border-bottom: 1px solid var(--hair); }
+  .eyebrow {
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    text-transform: uppercase; letter-spacing: 0.18em; font-size: 0.72rem;
+    font-weight: 700; color: var(--accent); margin: 0 0 1.1rem;
+  }
+  h1 {
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-weight: 800; letter-spacing: -0.02em; line-height: 1.05;
+    font-size: clamp(2rem, 6vw, 3.4rem); margin: 0 0 1rem; text-wrap: balance;
+  }
+  .dek { font-size: 1.22rem; color: var(--muted); margin: 0; max-width: 38rem; text-wrap: pretty; }
+  .byline {
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 0.82rem;
+    color: var(--muted); margin-top: 1.75rem; letter-spacing: 0.02em;
+  }
+  .byline b { color: var(--ink); font-weight: 600; }
+
+  /* ---- packet hero ---- */
+  .packet-stage { padding: 2.5rem 0 1rem; }
+  .packet-label {
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.14em;
+    color: var(--muted); margin: 0 0 0.8rem; font-weight: 700;
+  }
+  .packet {
+    display: flex; flex-wrap: wrap; gap: 4px;
+  }
+  .byte {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.86rem; font-weight: 600;
+    padding: 0.38rem 0.3rem 0.3rem; min-width: 2.1rem; text-align: center;
+    border-radius: 5px; border-bottom: 3px solid var(--fc, var(--hair));
+    background: color-mix(in srgb, var(--fc, var(--muted)) 14%, var(--surface));
+    color: var(--ink);
+  }
+  .byte.meta { --fc: var(--c-meta); opacity: 0.72; }
+  .byte.id { --fc: var(--c-id); }
+  .byte.count { --fc: var(--c-count); }
+  .byte.temp { --fc: var(--c-temp); }
+  .byte.humid { --fc: var(--c-humid); }
+  .byte.wind { --fc: var(--c-wind); }
+  .byte.light { --fc: var(--c-light); }
+  .byte.uv { --fc: var(--c-uv); }
+  .byte.rain { --fc: var(--c-rain); }
+  .byte.enc { --fc: var(--c-enc); opacity: 0.6; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; margin-top: 1.1rem;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+  .swatch { width: 0.7rem; height: 0.7rem; border-radius: 2px; background: var(--fc); display: inline-block; }
+
+  /* ---- body ---- */
+  main { padding: 2.5rem 0 1rem; }
+  section { margin: 0 0 3rem; }
+  h2 {
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-weight: 800; letter-spacing: -0.01em; font-size: 1.7rem;
+    margin: 0 0 1rem; display: flex; align-items: baseline; gap: 0.7rem; text-wrap: balance;
+  }
+  h2 .num {
+    font-size: 0.9rem; color: var(--accent); font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid var(--accent); border-radius: 50%;
+    width: 1.7rem; height: 1.7rem; display: inline-flex; align-items: center; justify-content: center;
+    flex: none; transform: translateY(-0.1rem);
+  }
+  h3 {
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-weight: 700; font-size: 1.05rem; margin: 2rem 0 0.4rem; color: var(--ink);
+  }
+  p { margin: 0 0 1.1rem; }
+  a { color: var(--accent); text-decoration: none; border-bottom: 1px solid var(--accent-soft); }
+  a:hover { border-bottom-color: var(--accent); }
+  strong { font-weight: 700; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.86em; background: var(--accent-soft); color: var(--ink);
+    padding: 0.08em 0.36em; border-radius: 4px;
+  }
+
+  .lede { font-size: 1.12rem; }
+  .lede::first-letter {
+    font-size: 3.1rem; line-height: 0.8; float: left; font-weight: 700;
+    padding: 0.35rem 0.6rem 0 0; color: var(--accent);
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+
+  /* callouts */
+  .call {
+    border-left: 3px solid var(--accent); background: var(--surface);
+    padding: 1.1rem 1.25rem; border-radius: 0 8px 8px 0; margin: 1.6rem 0;
+    font-size: 0.98rem;
+  }
+  .call.dead { border-left-color: var(--dead); }
+  .call .k {
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; font-weight: 700;
+    font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.12em;
+    color: var(--accent); display: block; margin-bottom: 0.4rem;
+  }
+  .call.dead .k { color: var(--dead); }
+  .call p:last-child { margin-bottom: 0; }
+
+  pre {
+    background: var(--surface); border: 1px solid var(--hair); border-radius: 8px;
+    padding: 1rem 1.1rem; overflow-x: auto; margin: 1.4rem 0;
+    font-size: 0.82rem; line-height: 1.6;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; }
+
+  .tablewrap { overflow-x: auto; margin: 1.5rem 0; border: 1px solid var(--hair); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.88rem;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  th, td { text-align: left; padding: 0.6rem 0.85rem; border-bottom: 1px solid var(--hair); }
+  th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 700; }
+  tr:last-child td { border-bottom: none; }
+  td.m { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--accent); font-weight: 700; }
+  .warn { color: var(--c-temp); font-weight: 700; }
+
+  blockquote {
+    margin: 2rem 0; padding: 0; border: none;
+    font-size: 1.35rem; line-height: 1.4; font-style: italic; color: var(--ink);
+    text-wrap: balance;
+  }
+  blockquote::before { content: "\201C"; color: var(--accent); }
+  blockquote::after { content: "\201D"; color: var(--accent); }
+
+  hr { border: none; border-top: 1px solid var(--hair); margin: 3rem 0; }
+  footer { padding: 2.5rem 0 4rem; color: var(--muted); font-size: 0.85rem;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  footer code { font-size: 0.8rem; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .fade { animation: rise 0.6s ease both; }
+    @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  }
+</style>
+
+<header class="hero fade">
+  <div class="wrap">
+    <p class="eyebrow mono">Field Notes · RF Reverse-Engineering</p>
+    <h1>Decoding the Sky</h1>
+    <p class="dek">A 7-in-1 LoRa weather station phoned home to a vendor cloud and told me nothing. So I taught a $6 radio to read its mind — and sent the weather to my own Home Assistant instead.</p>
+    <p class="byline sans">A reverse-engineering log · 915&nbsp;MHz · SX127x · Fine-Offset WL69BN</p>
+  </div>
+</header>
+
+<div class="packet-stage wide fade">
+  <p class="packet-label">One decoded transmission — 25 cleartext bytes, every field earned</p>
+  <div class="packet mono" aria-label="Annotated LoRa packet">
+    <span class="byte meta">1B</span><span class="byte meta">41</span>
+    <span class="byte meta">69</span>
+    <span class="byte id">00</span><span class="byte id">00</span><span class="byte id">30</span><span class="byte id">96</span>
+    <span class="byte meta">00</span>
+    <span class="byte count">03</span>
+    <span class="byte meta">06</span><span class="byte meta">39</span><span class="byte meta">2F</span><span class="byte meta">02</span><span class="byte meta">02</span>
+    <span class="byte temp">30</span><span class="byte temp">90</span>
+    <span class="byte humid">D7</span>
+    <span class="byte wind">12</span><span class="byte wind">33</span><span class="byte wind">AA</span>
+    <span class="byte light">00</span><span class="byte light">10</span>
+    <span class="byte uv">00</span>
+    <span class="byte rain">00</span><span class="byte rain">02</span>
+    <span class="byte enc">A1</span><span class="byte enc">C3</span><span class="byte enc">74</span><span class="byte enc">EB</span><span class="byte enc">9E</span><span class="byte enc">AE</span><span class="byte enc">…</span>
+  </div>
+  <div class="legend sans">
+    <span><i class="swatch" style="--fc:var(--c-id)"></i>device id</span>
+    <span><i class="swatch" style="--fc:var(--c-count)"></i>counter</span>
+    <span><i class="swatch" style="--fc:var(--c-temp)"></i>temperature</span>
+    <span><i class="swatch" style="--fc:var(--c-humid)"></i>humidity</span>
+    <span><i class="swatch" style="--fc:var(--c-wind)"></i>wind</span>
+    <span><i class="swatch" style="--fc:var(--c-light)"></i>light</span>
+    <span><i class="swatch" style="--fc:var(--c-uv)"></i>UV</span>
+    <span><i class="swatch" style="--fc:var(--c-rain)"></i>rain</span>
+    <span><i class="swatch" style="--fc:var(--c-enc)"></i>encrypted tail</span>
+    <span><i class="swatch" style="--fc:var(--c-meta)"></i>header / unknown</span>
+  </div>
+</div>
+
+<main class="wrap">
+
+  <section>
+    <p class="lede">It started, as these things do, with a serial port nobody could explain. A USB-to-serial adapter was plugged into a weather station on the bench, blinking patiently, and the obvious question was: <em>what is it saying?</em></p>
+    <p>The answer took a detour through a cloud gateway, a firmware dump, three microcontrollers that refused to work, a humidity sensor that lies above 25.5%, and a single flaky breadboard. At the end of it, an independent radio receiver pulls the full weather feed out of the air and hands it to Home Assistant — no vendor app, no account, no cloud. Here's how it went.</p>
+  </section>
+
+  <section>
+    <h2><span class="num mono">1</span> The port that started it</h2>
+    <p>Sweeping the adapter across the usual baud rates turned up a clean, 100%-printable stream at <strong>9600</strong>. It was a boot log: an <code>RFM95</code> LoRa radio coming up at 915&nbsp;MHz, announcing an <code>SHT30</code> temperature/humidity sensor and an <code>LTR390</code> UV sensor, then printing readings every ~20 seconds.</p>
+    <p>This was the <strong>transmitter's own debug console</strong> — the station narrating itself in plain text. A quick FCC-ID search pinned the hardware: a <strong>WL69BN</strong>, a Fine-Offset-family 7-in-1 station that broadcasts over a <em>proprietary, AES-flagged</em> LoRa frame to its own matching base station. The console was a gift: it meant that for every encrypted packet in the air, I'd have the ground truth of what it <em>should</em> decode to. More on that later — it turned out to be the whole game.</p>
+  </section>
+
+  <section>
+    <h2><span class="num mono">2</span> Who's it talking to?</h2>
+    <p>The matching receiver was a Seeed-branded gateway: an ESP32-S3 running ESP-IDF firmware that sniffs the station by its Fine-Offset ID, decodes it, and forwards everything to <strong>ThingsBoard</strong> over MQTT. The data was leaving the building.</p>
+    <p>The instinct was to grab the AES key and decode the frames directly. I dumped the gateway's flash — flash encryption was <em>off</em>, so the config was readable — and went looking. The twist:</p>
+    <div class="call">
+      <span class="k">The key was a red herring</span>
+      <p>The gateway's stored <code>WS PubKey</code> was <strong>all zeros</strong>. The link wasn't gated by a secret at all — the "AES enable" ran with a null key, and pairing was simply by frequency and sensor ID. There was no key to steal because there was no key.</p>
+    </div>
+    <p>Secure boot <em>was</em> on, so reflashing the gateway with my own firmware was out. But that didn't matter anymore. If the data wasn't secret, I didn't need the vendor's gateway — I just needed a radio of my own tuned to the same channel. The firmware dump gave me the one thing worth having: the exact <strong>LoRa PHY parameters</strong>.</p>
+    <pre class="mono"><code>915 MHz · SF7 · BW 125 kHz · CR 4/5 · sync 0x12 · CRC on · explicit header</code></pre>
+  </section>
+
+  <section>
+    <h2><span class="num mono">3</span> The receiver that wouldn't talk</h2>
+    <p>Plan: wire an Adafruit RFM9x (an SX1276) to a microcontroller, tune it to those parameters, and listen. Simple. It was not simple.</p>
+    <p>The radio answers a known register — <code>RegVersion</code> should read <code>0x12</code> — and mine read everything <em>but</em>. On an ESP32 DevKit it floated at <code>0xFF</code>. I wrote a probe that bit-banged SPI and tried all 24 ways of assigning the four SPI wires to roles: nothing. I moved to an ESP8266: steady <code>0x00</code>. A NodeMCU-32S: <code>0x00</code> again. Three different microcontrollers, three different pinouts, one dead-silent radio.</p>
+    <p>I'd convinced myself the breakout's headers were unsoldered, then that the module was dead. A pin-state test (enable the internal pull-ups, read each line) finally said something useful: nothing was shorted, nothing was stuck in reset — every line just <em>floated</em>, the signature of a radio that isn't really there. Three MCUs couldn't all be wrong the same way. The common denominator was the breadboard and the jumper wires.</p>
+    <div class="call dead">
+      <span class="k">The eight-hour one-liner</span>
+      <p>Fresh breadboard. New jumper wires. Same radio, same code. First read: <code>RegVersion(0x42) = 0x12 — RADIO OK</code>. The hardware was never the problem. Flaky breadboard contacts and a bad dupont wire had produced every floating-MISO, "no shared ground," <code>0x00</code>-or-<code>0xFF</code> symptom along the way.</p>
+    </div>
+    <p>The lesson is embarrassing and universal: when three independent microcontrollers can't talk to the same SPI chip, stop blaming the chip. Suspect the cheapest thing in the stack first.</p>
+  </section>
+
+  <section>
+    <h2><span class="num mono">4</span> The Rosetta Stone</h2>
+    <p>Now the radio heard packets — 43 bytes each, strong signal. But a packet is just bytes until you know what they mean. The last 18 bytes were high-entropy noise (an encrypted block or an integrity tag; irrelevant — all the telemetry was in the clear up front). The first 25 bytes had structure, and buried in them: <code>69</code>, the sensor type, and <code>00 00 30 96</code>, the exact device ID from the boot log. This was unmistakably <em>my</em> station.</p>
+    <p>To crack the fields, I ran two serial ports at once — the station's own console (ground truth) and my receiver (ciphertext-adjacent cleartext) — and <strong>paired every over-the-air packet to its console reading by matching the packet counter</strong>. With known values sitting next to raw bytes, the encoding fell out:</p>
+    <blockquote>Humidity 21.5% → byte <code>0xD7</code> = 215. Temperature 77.7&nbsp;°F → <code>0x3090</code> ÷ 160. Light 2858 lux → <code>0x0B2A</code>. The sensor was telling me the key, one reading at a time.</blockquote>
+    <p>A few fields needed coaxing. Temperature barely moved on the bench, so I warmed the sensor by hand to force a swing and lock the <code>÷160</code> scale. Shining a flashlight spiked light and UV together, pinning both. Spinning the anemometer and tipping the rain bucket confirmed wind and rain — and tipping the bucket <em>past 255</em> revealed that rain is a two-byte counter (its high byte clicked from <code>00</code> to <code>01</code> exactly at the rollover).</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Field</th><th>Bytes</th><th>Decode</th><th></th></tr></thead>
+        <tbody>
+          <tr><td>Temperature</td><td class="m">[14:15]</td><td class="m">u16 ÷ 160 = °F</td><td class="ok">locked</td></tr>
+          <tr><td>Humidity</td><td class="m">[16]</td><td class="m">byte ÷ 10 = %RH</td><td class="warn">&lt; 25.5% only</td></tr>
+          <tr><td>Wind speed / gust</td><td class="m">[17] / [18]</td><td class="m">raw</td><td class="ok">locked</td></tr>
+          <tr><td>Wind direction</td><td class="m">[19]</td><td class="m">degrees</td><td class="ok">locked</td></tr>
+          <tr><td>Light</td><td class="m">[20:21]</td><td class="m">u16 = lux</td><td class="ok">locked</td></tr>
+          <tr><td>UV index</td><td class="m">[22]</td><td class="m">byte ÷ 10</td><td class="ok">locked</td></tr>
+          <tr><td>Rain</td><td class="m">[23:24]</td><td class="m">u16 = tick count</td><td class="ok">locked</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="call">
+      <span class="k">The one that got away</span>
+      <p>Humidity is two bytes too, but its high bit isn't a tidy standalone byte — it's bit-packed somewhere (or hiding in the encrypted tail). Below 25.5% RH the low byte is exact; above it, the reading wraps. When the room crossed 27% and byte <code>[16]</code> read <code>0x0F</code> instead of a sane value, the bug confirmed itself: <code>27.1 × 10 = 271 = 0x010F</code>, and I only had the <code>0F</code>. Still open.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="num mono">5</span> The outcome</h2>
+    <p>The decoder became a small, self-testing Python reference — and then the real target: an <strong>ESPHome</strong> config. An ESP8266 with the RFM9x runs the same decode in an <code>on_packet</code> lambda and publishes native sensors straight into Home Assistant over the ESPHome API. No MQTT broker to babysit, no bridge host, no cloud. The device just <em>appears</em> as a weather station.</p>
+    <pre class="mono"><code>WL69 station → 915 MHz LoRa → ESP8266 + RFM9x → on-device decode → Home Assistant</code></pre>
+    <p>End to end, verified on a live transmission: the receiver caught a packet, the decoder turned it into 70.4&nbsp;°F / calm / dry / dark, and the device ID matched. The weather station I didn't have the password to now reports to a home I control.</p>
+  </section>
+
+  <hr>
+
+  <section>
+    <h3>What I'd tell myself at the start</h3>
+    <p><strong>The plaintext you already have is the exploit.</strong> The sensor's own debug console made the decode tractable — ground truth beats cleverness. <strong>Don't fight for a key that isn't there</strong>; check your assumptions before you dump firmware. And <strong>when the hardware is "impossible," it's the wires.</strong> Every genuinely hard problem here turned out to be mundane — a null key, a cheap breadboard, a byte that overflowed. The interesting part was never the obstacle; it was the method for cornering it.</p>
+    <p>Open items remain — the humidity high byte, the rain-tick-to-millimeters factor, the wind-speed unit — but the station is free, the data is local, and the next cold front will show up on a dashboard I built.</p>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Code, decoder, firmware, and capture logs: <code>github.com/oharkins/WeatherXM-Local</code></p>
+    <p>Hardware: Fine-Offset WL69BN · Adafruit RFM9x (SX1276) · ESP8266 / Feather M0 · ESPHome</p>
+  </div>
+</footer>
