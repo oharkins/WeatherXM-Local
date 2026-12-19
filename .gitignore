@@ -1,0 +1,20 @@
+# Vendor firmware dumps — do not commit/publish
+reference/*.bin
+
+# ESPHome real secrets (keep the .example)
+esphome/secrets.yaml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+espvenv/
+
+# Arduino build artifacts
+build/
+*.hex
+*.elf
+*.bin
+
+# macOS
+.DS_Store

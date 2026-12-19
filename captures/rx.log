@@ -1,0 +1,73 @@
+[0;31mE (88702) WsHandler: Wait for packet timeout.[0m
+[0;32mI (88702) WsHandler: Packet Reception: 1%[0m
+[0;32mI (88702) WsHandler: Activity Status: INACTIVE[0m
+[0;32mI (88706) WsHandler: Activity Status duration: 60s[0m
+[0;32mI (88711) WsHandler: Waiting 20000ms for packet...[0m
+[0;33mW (89210) Submit: Submitting data[0m
+[0;33mW (89211) Submit: Submit task[0m
+[0;32mI (89212) TB: Publishing to v1/devices/me/attributes/request/1[0m
+[0;33mW (89214) TB: Waiting on v1/devices/me/attributes/response[0m
+[0;32mI (89344) TB: MQTT Subscribed (id 64377)[0m
+[0;32mI (89478) TB: MQTT Published (id 21370)[0m
+[0;32mI (89492) TB: MQTT Data received on topic (id 7): v1/devices/me/attributes/response/1[0m
+[0;32mI (89495) Submit: ---- OTA FW ATTRIBUTES ----[0m
+[0;32mI (89495) Submit: Version: 0.6.2[0m
+[0;32mI (89499) Submit: Size: 2244608[0m
+[0;32mI (89503) Submit: ---------------------------[0m
+[0;32mI (89508) Submit: Version is current, aborting OTA.[0m
+{"gw_sys_time":"1797626615","gw_tick_ms":"89520","gw_wifi_rssi":"-52","gw_freq_name":"915","ws_fo_id":"12438","ws_reception":"1","ws_status":"5","ws_status_dur":"61"}
+[0;32mI (89528) TB: Publishing to v1/devices/me/attributes[0m
+[0;32mI (89534) Submit: Client attributes submitted successfully.[0m
+[0;32mI (89540) Submit: Handling remote settings[0m
+[0;32mI (89544) Submit: Subscribing to attr topic[0m
+[0;32mI (89550) Submit: Publishing[0m
+[0;32mI (89553) TB: Publishing to v1/devices/me/attributes/request/1[0m
+[0;32mI (89560) Submit: Waiting response[0m
+[0;33mW (89563) TB: Waiting on v1/devices/me/attributes/response[0m
+[0;32mI (89818) TB: MQTT Unsubscribed (id 63003)[0m
+[0;32mI (89820) TB: MQTT Unsubscribed (id 59793)[0m
+[0;32mI (89823) TB: MQTT Subscribed (id 39699)[0m
+[0;32mI (89824) TB: MQTT Published (id 9057)[0m
+[0;32mI (89827) TB: MQTT Published (id 28668)[0m
+[0;32mI (89838) TB: MQTT Data received on topic (id 8): v1/devices/me/attributes/response/1[0m
+[0;32mI (89840) Submit: Got response[0m
+Current settings:
+================================
+Settings
+================================
+Sniffer Freq (Hz): 915
+Temp unit: 1
+Wind speed unit: 2
+Precipitation unit: 0
+Pressure unit: 2
+Timezone: UTC-6
+Bkl idle level: 100
+Screen rotation: 0
+MQTT broker ID: 0
+Debug verbosity: 0
+WS ID: 3096
+WS Type: 0
+WS PubKey:
+=========================
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+=========================
+WS SN:
+=========================
+00 00 00 00 00 00 00 00 00 00 
+=========================
+Device Name:Cuddly Pine Sunshine
+================================
+================================
+Remote Settings JSON
+================================
+{"shared":{"rm_run_ts":1797465600000,"name":"Cuddly Pine Sunshine"}}
+================================
+[0;33mW (89924) Submit: No rs_dbg_v key.[0m
+[0;33mW (89928) Submit: No rs_ws_model key.[0m
+[0;33mW (89932) Submit: No rs_ws_freq_name key.[0m
+[0;33mW (89937) Submit: No rs_ws_pubkey key.[0m
+[0;33mW (89941) Submit: No rs_ws_sn key.[0m
+[0;33mW (89945) Submit: No WS data to submit.[0m
+[0;32mI (89950) Submit: Submit task high watermark: 7924[0m
+[0;32mI (90145) TB: MQTT Unsubscribed (id 44810)[0m

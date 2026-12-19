@@ -1,0 +1,7 @@
+# packets=1 console_blocks=1
+# PAIRED (by counter):
+cnt | WSb17/con WGb18/con Dirb19/con | Rain[23:24]/con | Tdec/con | Hb16/x10(hex) | full
+49 | 0/0 45/45 157/157 | 283/284 | 67.5/67.5 | 196/196(0x00C4) | 1B 41 69 00 00 30 96 00 49 14 39 96 02 18 2A 30 C4 00 2D 9D 00 01 00 01 1B
+# ALL console blocks: 49:T67.5 H19.6 WS0 WG45 R284
+# ALL packet counters: 49
+== complete ==

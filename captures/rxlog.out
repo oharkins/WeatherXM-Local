@@ -1,0 +1,19 @@
+[CFG] 915.0MHz SF7 BW250k CR4/5 sync0x12 CRC-on
+[CFG] 915.0MHz SF9 BW125k CR4/5 sync0x12 CRC-on
+[CFG] 915.0MHz SF9 BW500k CR4/5 sync0x12 CRC-on
+[CFG] 915.0MHz SF9 BW250k CR4/5 sync0x12 CRC-on
+[CFG] 915.0MHz SF10 BW125k CR4/5 sync0x12 CRC-on
+[CFG] 915.0MHz SF10 BW500k CR4/5 sync0x12 CRC-on
+Traceback (most recent call last):
+  File "/Users/odisharkins/Library/Python/3.9/lib/python/site-packages/serial/serialposix.py", line 575, in read
+    buf = os.read(self.fd, size - len(read))
+OSError: [Errno 6] Device not configured
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-odisharkins/459b15cf-7e07-4cfe-a449-ea364b327521/scratchpad/rxlog.py", line 13, in <module>
+    line=s.readline().decode("latin-1","replace").rstrip()
+  File "/Users/odisharkins/Library/Python/3.9/lib/python/site-packages/serial/serialposix.py", line 581, in read
+    raise SerialException('read failed: {}'.format(e))
+serial.serialutil.SerialException: read failed: [Errno 6] Device not configured
