@@ -84,8 +84,11 @@ sx127x:
   on_packet:
     then:
       - lambda: |-
-          // x = std::vector<uint8_t> payload, rssi = int (per sx127x component)
+          // x = ByteView payload, rssi/snr = float (per sx127x component)
           const auto &d = x;
+          // DIAGNOSTIC: logs EVERY packet before any filtering. If you see this
+          // line, the radio + component are receiving. Remove once decode is confirmed.
+          ESP_LOGD("wl69", "RX raw: %d bytes rssi=%.0f snr=%.1f", (int)d.size(), (float)rssi, (float)snr);
           if (d.size() < 25) return;
           // frame/device validation
           if (!(d[0] == 0x1B && d[1] == 0x41 && d[2] == 0x69)) return;
