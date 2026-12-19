@@ -148,6 +148,9 @@
     font-weight: 700; font-size: 1.05rem; margin: 2rem 0 0.4rem; color: var(--ink);
   }
   p { margin: 0 0 1.1rem; }
+  ul { margin: 0 0 1.2rem; padding-left: 1.25rem; }
+  li { margin: 0 0 0.55rem; }
+  li::marker { color: var(--accent); }
   a { color: var(--accent); text-decoration: none; border-bottom: 1px solid var(--accent-soft); }
   a:hover { border-bottom-color: var(--accent); }
   strong { font-weight: 700; }
@@ -319,18 +322,42 @@
   </section>
 
   <section>
-    <h2><span class="num mono">5</span> The outcome</h2>
-    <p>The decoder became a small, self-testing Python reference — and then the real target: an <strong>ESPHome</strong> config. An ESP8266 with the RFM9x runs the same decode in an <code>on_packet</code> lambda and publishes native sensors straight into Home Assistant over the ESPHome API. No MQTT broker to babysit, no bridge host, no cloud. The device just <em>appears</em> as a weather station.</p>
-    <pre class="mono"><code>WL69 station → 915 MHz LoRa → ESP8266 + RFM9x → on-device decode → Home Assistant</code></pre>
-    <p>End to end, verified on a live transmission: the receiver caught a packet, the decoder turned it into 70.4&nbsp;°F / calm / dry / dark, and the device ID matched. The weather station I didn't have the password to now reports to a home I control.</p>
+    <h2><span class="num mono">5</span> The framework that fought back</h2>
+    <p>The decoder became a small, self-testing Python reference, and the obvious next step was <strong>ESPHome</strong> — an ESP8266 running the <code>sx127x</code> component, the decode in an <code>on_packet</code> lambda, publishing native Home Assistant sensors over the API. No broker, no bridge. It compiled. It booted. The logs showed the radio configured to the exact PHY, WiFi connected, discovery sent. And it received… nothing. Not a packet, not even a CRC error. Silence.</p>
+    <div class="call dead">
+      <span class="k">Configured perfectly, stone deaf</span>
+      <p>Same board, same wiring, same antenna that had caught packets bare-metal minutes earlier. The ESPHome <code>sx127x</code> component is ESP32-first; on the ESP8266 its packet-done interrupt <em>compiles</em> but never fires. I found and fixed a real bug along the way — an errant <code>payload_length</code> forcing implicit-header mode — but it still wouldn't hand up a frame. I confirmed the transmitter was alive with a known-good bare-metal receiver (RSSI −44), then stopped fighting the framework.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="num mono">6</span> The dumb version that shipped</h2>
+    <p>The pivot was to stop being clever. The plain arduino-LoRa receive path already worked on this exact hardware, so I wrapped it in the simplest publisher possible — receive, decode, push to MQTT with Home Assistant auto-discovery, modeled on an industrial pump controller I'd built before.</p>
+    <pre class="mono"><code>WL69 → 915 MHz LoRa → ESP8266 + RFM9x (arduino-LoRa) → decode → MQTT → Home Assistant</code></pre>
+    <p>First boot: MQTT connected, discovery sent, and a live packet — 64.3&nbsp;°F, calm, dim — landed in Home Assistant as a weather station I own. No vendor app, no ThingsBoard, no cloud. The "right" tool lost to the one that worked.</p>
+  </section>
+
+  <section>
+    <h2><span class="num mono">7</span> Getting a number vs. getting it right</h2>
+    <p>Receiving values isn't the same as receiving <em>correct</em> ones. Half the remaining work was units and scale factors — and the vendor's own base-station display became a second Rosetta Stone:</p>
+    <ul>
+      <li><strong>Wind</strong> came through as a bare number until the display read <strong>1.0 / 3.0 m/s</strong> against raw bytes <code>10 / 30</code> — it's m/s ÷ 10. (The gateway firmware later agreed, right down to the format string: <code>Wind speed: %2.2f m/S</code>.)</li>
+      <li><strong>"Is 6 lux a lit office?"</strong> No — that's twilight. The display showed <strong>5 W/m²</strong> of irradiance while we read 62 lux; the Fine-Offset constant (<code>lux = W/m² × 126.7</code>) exposed our light value as <strong>10× low</strong>. True lux = raw × 10, and a proper solar-radiation (W/m²) field fell out for free.</li>
+      <li><strong>Rain</strong> ticks needed a bucket size: 2 tips ≈ 1.6 mm → ~0.8 mm/tick.</li>
+    </ul>
+    <div class="call">
+      <span class="k">The humidity that only half-yielded</span>
+      <p>Humidity's high bits live in that encrypted tail, not the clear — and I proved it with a controlled test: huff the sensor up to 95%, then watch it decay for five minutes. The low byte <em>sawtoothed</em> — counting down, snapping back to 255 at each boundary — and no cleartext byte ever stepped with it. But reconstructing the high bits from those wraps reproduced the real curve <em>dead-on</em> against the display. So full humidity isn't decodable per packet, yet it's perfectly <em>trackable</em>. Rather than publish a wrong number, I switched the entity off and wrote the tracker down for later.</p>
+    </div>
+    <p>A dive into the gateway's own firmware dump confirmed the shape of everything — the field names (<code>solar_irradiance</code>, <code>precipitation_rate</code>, <code>humidity</code>), the exact m/s wind format, the integer humidity display. But the crypto is stock mbedTLS and the AES key isn't a string you can grep. That's a Ghidra afternoon for another day.</p>
   </section>
 
   <hr>
 
   <section>
     <h3>What I'd tell myself at the start</h3>
-    <p><strong>The plaintext you already have is the exploit.</strong> The sensor's own debug console made the decode tractable — ground truth beats cleverness. <strong>Don't fight for a key that isn't there</strong>; check your assumptions before you dump firmware. And <strong>when the hardware is "impossible," it's the wires.</strong> Every genuinely hard problem here turned out to be mundane — a null key, a cheap breadboard, a byte that overflowed. The interesting part was never the obstacle; it was the method for cornering it.</p>
-    <p>Open items remain — the humidity high byte, the rain-tick-to-millimeters factor, the wind-speed unit — but the station is free, the data is local, and the next cold front will show up on a dashboard I built.</p>
+    <p><strong>The plaintext you already have is the exploit.</strong> Two screens — the sensor's debug console and the vendor's base station — did the real work; ground truth beats cleverness every time. <strong>When the hardware is "impossible," it's the wires</strong> — three microcontrollers "failed" before a fresh breadboard fixed everything in one read. <strong>Don't fight the framework</strong>: ESPHome was the "correct" choice and it fought back; the dumb, proven path shipped in an hour. And <strong>getting a number isn't getting it right</strong> — the quiet half of this project was scale factors, caught only by cross-checking a second source.</p>
+    <p>The station is free, the data is local, and it's on a dashboard I built: temperature, wind (m/s), direction, true lux, solar W/m², UV, rain, signal. A few honest asterisks remain — humidity (trackable, off for now), the rain bucket size (provisional), and the AES key (a Ghidra someday) — but the next cold front shows up on my wall, not someone else's cloud.</p>
   </section>
 
 </main>
@@ -338,6 +365,6 @@
 <footer>
   <div class="wrap">
     <p>Code, decoder, firmware, and capture logs: <code>github.com/oharkins/WeatherXM-Local</code></p>
-    <p>Hardware: Fine-Offset WL69BN · Adafruit RFM9x (SX1276) · ESP8266 / Feather M0 · ESPHome</p>
+    <p>Hardware: Fine-Offset WL69BN · Adafruit RFM9x (SX1276) · ESP8266 + arduino-LoRa · PubSubClient / MQTT · Home Assistant</p>
   </div>
 </footer>
