@@ -76,7 +76,9 @@ sx127x:
   spreading_factor: 7
   coding_rate: CR_4_5
   preamble_size: 8
-  payload_length: 0         # 0 = variable length / explicit header
+  # NOTE: payload_length is intentionally OMITTED. Omitting it = explicit header /
+  # variable length (what the WL69 uses). Setting it to ANY value (even 0) forces
+  # implicit/fixed-length header mode and the radio will never sync — do not add it.
   sync_value: 0x12          # SX127x "private" sync word
   crc_enable: true
   on_packet:
