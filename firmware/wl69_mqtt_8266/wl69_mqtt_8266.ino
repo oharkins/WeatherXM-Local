@@ -75,6 +75,7 @@ const char* T_LUX    = BASE "illuminance";
 const char* T_SOLAR  = BASE "solar";
 const char* T_UV     = BASE "uv_index";
 const char* T_RAIN   = BASE "rain";
+const char* T_BATT   = BASE "battery";
 const char* T_RSSI   = BASE "rssi";
 const char* T_AVAIL  = BASE "availability";
 
@@ -110,11 +111,9 @@ void sendDiscovery() {
   mqtt.setBufferSize(512);
   haSensor("sensor", "temperature", "Temperature", T_TEMP,
            "\"unit_of_meas\":\"\\u00b0F\",\"dev_cla\":\"temperature\",\"stat_cla\":\"measurement\"");
-  // Humidity entity intentionally REMOVED: full RH needs the high byte, which
-  // lives in the encrypted tail and isn't decodable yet (only <25.5% is correct).
-  // Publish an empty retained config to DELETE any previously-discovered entity.
-  mqtt.publish("homeassistant/sensor/wl69_weather_humidity/config", "", true);
-  delay(40);
+  // Humidity: full 10-bit value (MSB = low 2 bits of pl[15]), per WG1200 source
+  haSensor("sensor", "humidity", "Humidity", T_HUM,
+           "\"unit_of_meas\":\"%\",\"dev_cla\":\"humidity\",\"stat_cla\":\"measurement\"");
   // wind speed/gust in m/s (confirmed against the base-station display)
   haSensor("sensor", "wind_speed", "Wind Speed", T_WSPD,
            "\"unit_of_meas\":\"m/s\",\"dev_cla\":\"wind_speed\",\"stat_cla\":\"measurement\"");
@@ -128,8 +127,10 @@ void sendDiscovery() {
            "\"unit_of_meas\":\"W/m\\u00b2\",\"dev_cla\":\"irradiance\",\"stat_cla\":\"measurement\"");
   haSensor("sensor", "uv_index", "UV Index", T_UV,
            "\"icon\":\"mdi:weather-sunny-alert\",\"stat_cla\":\"measurement\"");
-  haSensor("sensor", "rain", "Rain Count", T_RAIN,
-           "\"unit_of_meas\":\"ticks\",\"icon\":\"mdi:weather-rainy\",\"stat_cla\":\"total_increasing\"");
+  haSensor("sensor", "rain", "Rain", T_RAIN,
+           "\"unit_of_meas\":\"mm\",\"dev_cla\":\"precipitation\",\"stat_cla\":\"total_increasing\"");
+  haSensor("sensor", "battery", "Station Battery", T_BATT,
+           "\"unit_of_meas\":\"V\",\"dev_cla\":\"voltage\",\"stat_cla\":\"measurement\",\"ent_cat\":\"diagnostic\"");
   haSensor("sensor", "rssi", "Signal RSSI", T_RSSI,
            "\"unit_of_meas\":\"dBm\",\"dev_cla\":\"signal_strength\",\"stat_cla\":\"measurement\",\"ent_cat\":\"diagnostic\"");
   Serial.println(F("HA discovery sent."));
@@ -183,29 +184,53 @@ void handlePacket(int sz) {
   uint32_t id = ((uint32_t)d[3] << 24) | ((uint32_t)d[4] << 16) | ((uint32_t)d[5] << 8) | d[6];
   if (id != WL69_DEVICE_ID) return;
 
-  float temp_f  = (((uint16_t)d[14] << 8) | d[15]) / 160.0f;
-  float humidity = d[16] / 10.0f;               // low byte only: exact < 25.5% RH (MSB in encrypted tail)
-  float wspeed  = d[17] / 10.0f;                // m/s  (confirmed vs display: byte 10 -> 1.0 m/s)
-  float wgust   = d[18] / 10.0f;                // m/s
-  int   wdir    = d[19];
-  uint16_t lraw = ((uint16_t)d[20] << 8) | d[21];   // raw ~0.1-lux units
-  uint32_t lux  = (uint32_t)lraw * 10;              // true lux
-  float   solar = lraw / 12.67f;                    // W/m²  (Fine Offset: lux = W/m² * 126.7)
-  float uv      = d[22] / 10.0f;
-  uint16_t rain = ((uint16_t)d[23] << 8) | d[24];
+  // --- decode per WeatherXM WG1200 ws_1001 source (FineOffset WL69) ---
+  uint8_t fw = d[1];
+  float wdiv = (fw < 0x40) ? 2.0f : 10.0f;          // wind divisor by firmware version
 
-  Serial.printf("RX T=%.1fF RH=%.1f%% wind=%.1f/%.1fm/s@%d lux=%lu solar=%.1f uv=%.1f rain=%u rssi=%d\n",
-                temp_f, humidity, wspeed, wgust, wdir, (unsigned long)lux, solar, uv, rain, rssi);
+  // temperature °F: signed 12-bit = ([14:15] >> 4), 0.1°F  (== old /160 for +temps)
+  uint16_t traw = (((uint16_t)d[14] << 8) | d[15]) >> 4;
+  bool temp_ok  = (traw != 0x07FF);
+  float temp_f  = (traw & 0x0800) ? ((int16_t)(traw | 0xF000)) / 10.0f : traw / 10.0f;
 
-  pub(T_TEMP,  String(temp_f, 1));
-  // humidity NOT published — see sendDiscovery() (MSB in encrypted tail, undecoded)
-  pub(T_WSPD,  String(wspeed, 1));
-  pub(T_WGUST, String(wgust, 1));
-  pub(T_WDIR,  String(wdir));
-  pub(T_SOLAR, String(solar, 1));
-  pub(T_LUX,   String(lux));
+  // humidity %RH: 10-bit = ([15:16] & 0x03FF). HIGH 2 bits live in low 2 bits of d[15].
+  uint16_t hraw = (((uint16_t)d[15] << 8) | d[16]) & 0x03FF;
+  bool hum_ok   = (hraw != 0x03FF);
+  float humidity = hraw / 10.0f;
+
+  // wind speed / gust m/s: 9-bit (9th bit packed into d[15])
+  uint16_t wsraw = (((uint16_t)(d[15] & 0x08)) << 5) | d[17];
+  bool ws_ok = (wsraw != 0x01FF);  float wspeed = wsraw / wdiv;
+  uint16_t wgraw = (((uint16_t)(d[15] & 0x04)) << 6) | d[18];
+  bool wg_ok = (wgraw != 0x01FF);  float wgust  = wgraw / wdiv;
+
+  // wind direction °: 9-bit (9th bit = d[20] bit7)
+  uint16_t wdir = d[19] | (((uint16_t)(d[20] & 0x80)) << 1);
+  bool wdir_ok  = (wdir != 0x01FF);
+
+  // illuminance lux: ((d[20] & 0x7F)<<8 | d[21]) * 10   (mask off wind-dir 9th bit)
+  uint16_t iraw = (((uint16_t)(d[20] & 0x7F)) << 8) | d[21];
+  bool lux_ok   = (iraw != 0x7FFF);
+  uint32_t lux  = (uint32_t)iraw * 10;
+  float   solar = (float)lux * 0.007892f;           // W/m² (= lux / 126.7)
+
+  float uv       = d[22] * 0.1f;
+  float rain_mm  = (((uint16_t)d[23] << 8) | d[24]) * 0.254f;   // 0.254 mm/tick
+  uint16_t batt_mv = (uint16_t)d[11] * 20;          // battery millivolts
+  bool batt_ok   = (d[11] != 0xFF);
+
+  Serial.printf("RX T=%.1fF RH=%.1f%% wind=%.1f/%.1fm/s@%d lux=%lu solar=%.1f uv=%.1f rain=%.2fmm batt=%umV rssi=%d\n",
+                temp_f, humidity, wspeed, wgust, wdir, (unsigned long)lux, solar, uv, rain_mm, batt_mv, rssi);
+
+  if (temp_ok) pub(T_TEMP,  String(temp_f, 1));
+  if (hum_ok)  pub(T_HUM,   String(humidity, 1));
+  if (ws_ok)   pub(T_WSPD,  String(wspeed, 1));
+  if (wg_ok)   pub(T_WGUST, String(wgust, 1));
+  if (wdir_ok) pub(T_WDIR,  String(wdir));
+  if (lux_ok){ pub(T_LUX,   String(lux)); pub(T_SOLAR, String(solar, 1)); }
   pub(T_UV,    String(uv, 1));
-  pub(T_RAIN,  String(rain));
+  pub(T_RAIN,  String(rain_mm, 2));
+  if (batt_ok) pub(T_BATT,  String(batt_mv / 1000.0f, 2));
   pub(T_RSSI,  String(rssi));
 }
 
