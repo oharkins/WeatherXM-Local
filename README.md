@@ -2,8 +2,8 @@
 
 Reverse-engineering and receiving a **WL69BN** LoRa weather station
 (FCC ID `WA5WL69BN`, Fine-Offset family; SHT30 temp/RH + LTR390 UV/light +
-wind + rain) with an **independent ESP8266/ESP32 + RFM9x receiver**, so the data
-goes straight to a **local Home Assistant** (via ESPHome) instead of the
+wind + rain) with an **independent ESP8266 + RFM9x receiver**, so the data
+goes straight to a **local Home Assistant** (via MQTT) instead of the
 vendor's Seeed gateway + ThingsBoard cloud.
 
 Status: **fully decoded and live in Home Assistant** via a direct arduino-LoRa →
@@ -27,7 +27,7 @@ Device_ID `0x00003096`, SensorType `0x69`. Transmits a 43-byte packet ~every 20 
 ## Payload decode
 
 Bytes 25–42 are an AES block / MIC and are ignored — all telemetry is in the
-clear in bytes 0–24. See `decoder/wl69_decoder.py` (`python3 wl69_decoder.py`
+clear in bytes 0–24. See `decoder/wl69_decoder.py` (`python3 decoder/wl69_decoder.py`
 runs a self-test against captured samples).
 
 ```
@@ -59,32 +59,48 @@ ground-truth Rosetta Stone.
 
 ## Layout
 
-- `esphome/` — **`wl69-weather.yaml`**: the production target. ESPHome config for
-  ESP8266 + RFM9x that receives, decodes on-board, and exposes native Home
-  Assistant sensors (temp, humidity, wind, light, UV, rain, RSSI) over the
-  ESPHome API — no MQTT bridge needed. Uses the `sx127x` external component for
-  raw LoRa RX. `secrets.yaml.example` shows the WiFi secrets to supply.
 - `decoder/` — `wl69_decoder.py`, the reusable payload decoder + self-test
-  (`python3 wl69_decoder.py`). The reference implementation of the byte map.
-- `firmware/` — Arduino sketches (build/flash with arduino-cli):
-  - `wl69_rx_8266/` — **ESP8266 + RFM9x locked receiver (SF7/BW125).** The proven
-    bare-metal receiver; end-to-end validated (LoRa → decode → JSON).
-  - `wl69_rx/` — Feather M0 RFM95 locked receiver (also works; radio onboard).
-  - `wl69_scan/`, `wl69_scan_esp32/` — promiscuous scanners that sweep SF×BW to
-    find an unknown sensor's PHY.
-  - `rfm_probe*/`, `rfm_autodetect/`, `rfm_perm_8266/` — SPI wiring diagnostics
-    (read RegVersion 0x42, expect 0x12; pin-permutation and float/short tests).
-- `captures/` — raw packet + console logs used to derive and validate the decode.
-- `tools/` — one-off serial sniff / dual-port correlation scripts.
+  (`python3 decoder/wl69_decoder.py`). The reference implementation of the byte map.
+- `firmware/` — Arduino sketches, grouped by board (build/flash with arduino-cli):
+  - `esp8266/wl69_mqtt_8266/` — **production.** ESP8266 + RFM9x receiver that
+    decodes on-board and publishes to MQTT with Home Assistant auto-discovery.
+    Copy `arduino_secrets.h.example` to `arduino_secrets.h` and fill in your creds.
+  - `esp8266/wl69_rx_8266/` — locked receiver (SF7/BW125); serial/JSON output
+    only. Useful for bring-up.
+  - `feather_m0/wl69_rx/` — Feather M0 RFM95 locked receiver (radio onboard).
+  - `feather_m0/wl69_scan/`, `esp32/wl69_scan_esp32/` — promiscuous scanners
+    that sweep SF×BW to find an unknown sensor's PHY.
+- `homeassistant/` — HA-side YAML: `homeassistant-rain.yaml` (hourly/daily/
+  weekly/monthly rain + intensity from the cumulative rain counter) and
+  `homeassistant-rain-card.yaml` (Lovelace card for them).
+- `docs/blog-post.html` — write-up of the reverse-engineering process.
 - `reference/` — vendor Seeed ESP32-S3 gateway flash dump (`low2m.bin`) used to
   extract the LoRa PHY params. **Vendor firmware — gitignored, not committed.**
+
+## Setup
+
+1. Wire the RFM9x to the ESP8266 (see [Hardware](#hardware)).
+2. In `firmware/esp8266/wl69_mqtt_8266/`, copy `arduino_secrets.h.example` to
+   `arduino_secrets.h` (gitignored) and set the WiFi/MQTT passwords. Set
+   `WIFI_SSID`, `MQTT_BROKER` and `WL69_DEVICE_ID` (your station's ID) at the top
+   of `wl69_mqtt_8266.ino`.
+3. Install the libraries **LoRa** (Sandeep Mistry) and **PubSubClient** (Nick
+   O'Leary), select the ESP8266 core with board "NodeMCU 1.0", then build and
+   flash the sketch (Arduino IDE or `arduino-cli`).
+4. Entities appear in Home Assistant automatically via MQTT discovery under the
+   device **WL69 Weather Station**. Raw values are on `wl69/weather/<field>`
+   (`temperature`, `humidity`, `wind_speed`, `wind_gust`, `wind_dir`,
+   `illuminance`, `solar`, `uv_index`, `rain`, `battery`, `rssi`,
+   `availability`).
+5. Optional: add the rain helpers and dashboard card from `homeassistant/`.
 
 ## Hardware
 
 - **Production receiver:** ESP8266 (NodeMCU) + Adafruit RFM9x breakout. ESP8266
   pins: HSPI SCK=14 / MISO=12 / MOSI=13, CS=15, RST=16, DIO0=5, EN→3V3.
 - **Also works:** Adafruit Feather M0 RFM95 (radio soldered onboard; CS=8 RST=4
-  DIO0=3). Handy because the integrated radio removes wiring variables.
+  DIO0=3), using the `feather_m0/` sketches. Handy because the integrated radio
+  removes wiring variables. An ESP32 + RFM9x scanner is in `esp32/`.
 - **Sensor console (ground truth):** WL69 FTDI @ 9600 baud.
 - **Debugging lesson:** a long "radio silent" saga across three MCUs turned out
   to be **flaky breadboard + jumper wires**, not the radio or soldering. Fresh
@@ -94,14 +110,13 @@ ground-truth Rosetta Stone.
 ## Status
 
 Receiving, fully decoded, and live in Home Assistant
-(WL69 → ESP8266 + RFM9x → `firmware/wl69_mqtt_8266` → MQTT → HA). All fields are
-authoritative per the WeatherXM WG1200 source: temperature, humidity (full range),
-wind speed/gust (m/s), direction, illuminance, solar W/m², UV, rain (mm), battery,
-RSSI. Nothing open on the decode.
+(WL69 → ESP8266 + RFM9x → `firmware/esp8266/wl69_mqtt_8266` → MQTT → HA).
+All fields are authoritative per the WeatherXM WG1200 source: temperature,
+humidity (full range), wind speed/gust (m/s), direction, illuminance, solar
+W/m², UV, rain (mm), battery, RSSI. Nothing open on the decode.
 
 Notes:
-- The ESPHome variant (`esphome/wl69-weather.yaml`) is kept for reference but the
-  `sx127x` component's packet interrupt doesn't fire on ESP8266 — the arduino-LoRa
-  MQTT bridge is the working path. ESP32 may work with ESPHome if you prefer it.
-- `firmware/wl69_mqtt_8266/arduino_secrets.h` (WiFi/MQTT creds) is gitignored;
+- `firmware/esp8266/wl69_mqtt_8266/arduino_secrets.h` (WiFi/MQTT creds) is gitignored;
   copy the `.example` to set yours.
+- The rain helpers in `homeassistant/` assume the entity
+  `sensor.wl69_weather_station_rain` (from `DEVICE_NAME` + "Rain").

@@ -41,7 +41,7 @@ Field map (pl = payload bytes; fw = pl[1]; wind divisor = 2 if fw<0x40 else 10):
 ------------------------------------------------------------------------------
 """
 
-WL69_HEADER    = (0x1B, 0x41)
+WL69_HEADER    = 0x1B   # byte[1] is the firmware version, not a constant
 WL69_TYPE      = 0x69
 WL69_DEVICE_ID = 0x00003096
 
@@ -66,7 +66,7 @@ def decode(payload):
         raise ValueError(f"payload too short: {len(b)} bytes (need >= 25)")
 
     device_id = (b[3] << 24) | (b[4] << 16) | (b[5] << 8) | b[6]
-    valid = (b[0], b[1]) == WL69_HEADER and b[2] == WL69_TYPE and device_id == WL69_DEVICE_ID
+    valid = b[0] == WL69_HEADER and b[2] == WL69_TYPE and device_id == WL69_DEVICE_ID
 
     fw = b[1]
     wdiv = 2.0 if fw < 0x40 else 10.0

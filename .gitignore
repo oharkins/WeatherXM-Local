@@ -1,9 +1,6 @@
 # Vendor firmware dumps — do not commit/publish
 reference/*.bin
 
-# ESPHome real secrets (keep the .example)
-esphome/secrets.yaml
-
 # Arduino real secrets (keep the .example)
 arduino_secrets.h
 

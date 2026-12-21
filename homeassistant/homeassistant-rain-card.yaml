@@ -3,7 +3,7 @@
 # Paste as a new card: Dashboard > Edit > Add Card > "Manual" (YAML).
 # Entity IDs come from homeassistant-rain.yaml:
 #   utility_meter keys  -> sensor.rain_hourly / _daily / _weekly / _monthly
-#   intensity template  -> sensor.rain_intensity (reboot-spike clamped)
+#   intensity template  -> sensor.rain_intensity (reset-spike clamped)
 #   cumulative source   -> sensor.wl69_weather_station_rain
 # Adjust any that differ in Developer Tools > States.
 # ------------------------------------------------------------------

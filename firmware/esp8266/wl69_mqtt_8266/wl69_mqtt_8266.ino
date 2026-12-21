@@ -14,17 +14,22 @@
  * LoRa PHY (reverse-engineered, validated): 915 MHz, SF7, BW 125 kHz, CR 4/5,
  *   sync 0x12, preamble 8, explicit header, CRC on.
  *
- * MQTT topics (publish):
+ * MQTT topics (published, all retained):
  *   wl69/weather/temperature   °F
- *   wl69/weather/humidity      %RH   (exact < 25.5%, see note)
- *   wl69/weather/wind_speed    raw (unit TBD)
- *   wl69/weather/wind_gust     raw
+ *   wl69/weather/humidity      %RH
+ *   wl69/weather/wind_speed    m/s
+ *   wl69/weather/wind_gust     m/s
  *   wl69/weather/wind_dir      degrees
  *   wl69/weather/illuminance   lux
+ *   wl69/weather/solar         W/m²
  *   wl69/weather/uv_index
- *   wl69/weather/rain          cumulative tick count
+ *   wl69/weather/rain          mm, cumulative station counter (never reset here)
+ *   wl69/weather/battery       V
  *   wl69/weather/rssi          dBm
- *   wl69/weather/availability  online | offline  (retained, LWT)
+ *   wl69/weather/availability  online | offline  (retained, LWT; receiver only)
+ *
+ * Each HA entity also expires (goes unavailable) if no packet arrives for
+ * STALE_AFTER_S seconds, so a dead/out-of-range station is visible in HA.
  *
  * Libraries (Library Manager): "LoRa" by Sandeep Mistry, "PubSubClient" by Nick O'Leary.
  * Board: "LOLIN(WeMos) D1 R2 & mini" / "NodeMCU 1.0" (esp8266 core).
@@ -40,7 +45,7 @@
 const char* WIFI_SSID = "smarthome";          // not secret
 const char* WIFI_PASS = SECRET_WIFI_PASS;
 
-const char* MQTT_BROKER = "10.58.82.15";           // your Mosquitto (same broker as the Opta)
+const char* MQTT_BROKER = "ha.local.harkinstech.com";   // hostname only, no http:// or trailing slash
 const int   MQTT_PORT   = 1883;
 const char* MQTT_USER   = SECRET_MQTT_USER;
 const char* MQTT_PASS   = SECRET_MQTT_PASS;
@@ -75,6 +80,13 @@ const char* T_BATT   = BASE "battery";
 const char* T_RSSI   = BASE "rssi";
 const char* T_AVAIL  = BASE "availability";
 
+// Entities go "unavailable" in HA if no state update arrives within this window
+// (station transmits ~every 20 s).
+#define STALE_AFTER_S 120
+
+// Discovery payloads are ~450 bytes; leave headroom (publish() fails silently if too big).
+#define MQTT_BUF_SIZE 1024
+
 WiFiClient net;
 PubSubClient mqtt(net);
 
@@ -82,7 +94,8 @@ unsigned long lastReconnect = 0;
 const unsigned long RECONNECT_INTERVAL = 5000;
 
 // ---- helpers ----
-void pub(const char* topic, const String& val, bool retain = false) {
+// State topics are retained so values reappear right after an HA restart.
+void pub(const char* topic, const String& val, bool retain = true) {
   if (mqtt.connected()) mqtt.publish(topic, val.c_str(), retain);
 }
 
@@ -95,16 +108,20 @@ void haSensor(const char* comp, const char* objid, const char* name,
   j += "\"uniq_id\":\"" + String(DEVICE_ID) + "_" + objid + "\",";
   j += "\"stat_t\":\"" + String(stateTopic) + "\",";
   j += "\"avty_t\":\"" + String(T_AVAIL) + "\",\"pl_avail\":\"online\",\"pl_not_avail\":\"offline\",";
+  j += "\"exp_aft\":" + String(STALE_AFTER_S) + ",";
   if (extra.length()) j += extra + ",";
   j += "\"dev\":{\"ids\":[\"" + String(DEVICE_ID) + "\"],\"name\":\"" + String(DEVICE_NAME) +
        "\",\"mf\":\"" + String(MANUFACTURER) + "\",\"mdl\":\"" + String(MODEL) + "\"}";
   j += "}";
-  mqtt.publish(cfgTopic.c_str(), j.c_str(), true);   // retained
-  delay(40);
+  if (!mqtt.publish(cfgTopic.c_str(), j.c_str(), true)) {   // retained
+    Serial.print(F("Discovery publish FAILED: ")); Serial.print(objid);
+    Serial.print(F(" (")); Serial.print(j.length()); Serial.println(F(" bytes)"));
+  }
+  mqtt.loop();
+  yield();
 }
 
 void sendDiscovery() {
-  mqtt.setBufferSize(512);
   haSensor("sensor", "temperature", "Temperature", T_TEMP,
            "\"unit_of_meas\":\"\\u00b0F\",\"dev_cla\":\"temperature\",\"stat_cla\":\"measurement\"");
   // Humidity: full 10-bit value (MSB = low 2 bits of pl[15]), per WG1200 source
@@ -152,7 +169,11 @@ void setup() {
 
   // LoRa radio (same config as the proven bare-metal receiver)
   LoRa.setPins(PIN_CS, PIN_RST, PIN_DIO0);
-  if (!LoRa.begin(FREQ_HZ)) { Serial.println(F("LoRa init FAILED")); while (1) delay(10); }
+  if (!LoRa.begin(FREQ_HZ)) {
+    Serial.println(F("LoRa init FAILED - restarting in 5 s"));
+    delay(5000);
+    ESP.restart();
+  }
   LoRa.setSpreadingFactor(7);
   LoRa.setSignalBandwidth(125000);
   LoRa.setCodingRate4(5);
@@ -164,8 +185,9 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  net.setTimeout(2000);   // cap connect/read stalls so LoRa polling isn't starved
   mqtt.setServer(MQTT_BROKER, MQTT_PORT);
-  mqtt.setBufferSize(512);
+  mqtt.setBufferSize(MQTT_BUF_SIZE);
 }
 
 void handlePacket(int sz) {
@@ -175,13 +197,14 @@ void handlePacket(int sz) {
   int rssi = LoRa.packetRssi();
   if (n < 25) return;
 
-  // validate frame + device id
-  if (!(d[0] == 0x1B && d[1] == 0x41 && d[2] == 0x69)) return;
+  // validate frame + device id. d[1] is the firmware version (not a constant), so
+  // it is not filtered on; the device-id check below is what selects our station.
+  if (!(d[0] == 0x1B && d[2] == 0x69)) return;
   uint32_t id = ((uint32_t)d[3] << 24) | ((uint32_t)d[4] << 16) | ((uint32_t)d[5] << 8) | d[6];
   if (id != WL69_DEVICE_ID) return;
 
   // --- decode per WeatherXM WG1200 ws_1001 source (FineOffset WL69) ---
-  uint8_t fw = d[1];
+  uint8_t fw = d[1];                                 // station firmware version
   float wdiv = (fw < 0x40) ? 2.0f : 10.0f;          // wind divisor by firmware version
 
   // temperature °F: signed 12-bit = ([14:15] >> 4), 0.1°F  (== old /160 for +temps)

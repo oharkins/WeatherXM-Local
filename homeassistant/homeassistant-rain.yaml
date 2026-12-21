@@ -2,19 +2,21 @@
 # ------------------------------------------------------------------
 # The weather station publishes ONE value: a cumulative rain total in mm
 # (sensor.wl69_weather_station_rain, device_class: precipitation,
-# state_class: total_increasing). It only ever climbs; it drops to 0 only when
-# the ESP reboots or the 16-bit tick counter wraps (~16,645 mm). HA treats a
-# drop on a total_increasing sensor as a counter reset, not as negative rain.
+# state_class: total_increasing). It is the station's own counter, so it only
+# ever climbs; it drops to 0 only if the station loses power (battery change) or
+# the 16-bit tick counter wraps (~16,645 mm). An ESP8266 reboot does NOT reset
+# it. HA treats a drop on a total_increasing sensor as a counter reset, not as
+# negative rain.
 #
 # These helpers slice that one counter into per-period buckets that reset on
 # their own cycle boundary (top of the hour, midnight, etc). The source counter
-# is never reset — all resetting happens here, in HA. utility_meter is reboot-
-# safe: on a source reset it carries the accumulated cycle total forward and
-# keeps counting from 0, so "Rain Today" stays correct across an ESP reboot.
+# is never reset — all resetting happens here, in HA. utility_meter handles a
+# source reset: it carries the accumulated cycle total forward and keeps
+# counting from 0, so "Rain Today" stays correct across a station power loss.
 #
 # Setup:
-#   1. Confirm the source entity_id in Developer Tools > States. If your ESPHome
-#      friendly_name differs, update every `source:` below to match.
+#   1. Confirm the source entity_id in Developer Tools > States. If your MQTT
+#      DEVICE_NAME differs, update every `source:` below to match.
 #   2. Merge each top-level block (utility_meter:, sensor:, template:) into the
 #      matching key in configuration.yaml (don't create duplicate keys).
 #   3. Restart HA. Needs a reasonably current HA (utility_meter + template/
@@ -39,9 +41,10 @@ utility_meter:
     name: Rain This Month
     cycle: monthly
 
-# Raw rate of change of the cumulative total, in mm/h. Internal feed only — on an
-# ESP reboot the source drops to 0, so this briefly reads a large NEGATIVE value
-# until the time_window rolls past the reset. The template below clamps that off.
+# Raw rate of change of the cumulative total, in mm/h. Internal feed only — if the
+# source resets to 0 (station power loss / counter wrap), this briefly reads a
+# large NEGATIVE value until the time_window rolls past the reset. The template
+# below clamps that off.
 sensor:
   - platform: derivative
     source: sensor.wl69_weather_station_rain
@@ -51,7 +54,7 @@ sensor:
     time_window: "00:15:00"
     round: 2
 
-# Rain intensity the dashboard/automations should use: the raw rate with reboot
+# Rain intensity the dashboard/automations should use: the raw rate with reset
 # spikes and tiny negative noise clamped to 0. "Is it raining hard right now?"
 template:
   - sensor:
