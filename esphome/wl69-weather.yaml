@@ -104,7 +104,8 @@ sx127x:
           int   wdir     = d[19];
           uint16_t lux   = ((uint16_t)d[20] << 8) | d[21];
           float uv       = d[22] / 10.0f;
-          uint16_t rain  = ((uint16_t)d[23] << 8) | d[24]; // cumulative bucket count
+          uint16_t rain_ticks = ((uint16_t)d[23] << 8) | d[24]; // cumulative bucket count
+          float rain_mm  = rain_ticks * 0.254f;           // 0.254 mm/tick (0.01 in)
 
           id(wl69_temp).publish_state(temp_f);
           id(wl69_humidity).publish_state(humidity);
@@ -113,10 +114,10 @@ sx127x:
           id(wl69_wind_dir).publish_state(wdir);
           id(wl69_light).publish_state(lux);
           id(wl69_uv).publish_state(uv);
-          id(wl69_rain).publish_state(rain);
+          id(wl69_rain).publish_state(rain_mm);
           id(wl69_rssi).publish_state(rssi);
-          ESP_LOGD("wl69", "T=%.1fF RH=%.1f%% wind=%d/%d@%d lux=%d uv=%.1f rain=%d rssi=%d",
-                   temp_f, humidity, wspeed, wgust, wdir, lux, uv, rain, rssi);
+          ESP_LOGD("wl69", "T=%.1fF RH=%.1f%% wind=%d/%d@%d lux=%d uv=%.1f rain=%.2fmm rssi=%d",
+                   temp_f, humidity, wspeed, wgust, wdir, lux, uv, rain_mm, rssi);
 
 sensor:
   - platform: template
@@ -173,13 +174,14 @@ sensor:
     accuracy_decimals: 1
 
   - platform: template
-    name: "Rain Count"
+    name: "Rain"
     id: wl69_rain
-    unit_of_measurement: "ticks"
+    unit_of_measurement: "mm"
+    device_class: precipitation
     state_class: total_increasing
-    accuracy_decimals: 0
-    # cumulative tipping-bucket count; mm-per-tip conversion unknown. Multiply by
-    # the bucket size (once known) in a HA template sensor for mm.
+    accuracy_decimals: 2
+    # cumulative tipping-bucket total (0.254 mm/tick). HA utility_meter helpers
+    # slice this into per-hour/day buckets that reset on their cycle boundary.
 
   - platform: template
     name: "Signal RSSI"

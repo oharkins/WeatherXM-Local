@@ -1,0 +1,64 @@
+# WL69 rain — Home Assistant derived sensors
+# ------------------------------------------------------------------
+# The weather station publishes ONE value: a cumulative rain total in mm
+# (sensor.wl69_weather_station_rain, device_class: precipitation,
+# state_class: total_increasing). It only ever climbs; it drops to 0 only when
+# the ESP reboots or the 16-bit tick counter wraps (~16,645 mm). HA treats a
+# drop on a total_increasing sensor as a counter reset, not as negative rain.
+#
+# These helpers slice that one counter into per-period buckets that reset on
+# their own cycle boundary (top of the hour, midnight, etc). The source counter
+# is never reset — all resetting happens here, in HA. utility_meter is reboot-
+# safe: on a source reset it carries the accumulated cycle total forward and
+# keeps counting from 0, so "Rain Today" stays correct across an ESP reboot.
+#
+# Setup:
+#   1. Confirm the source entity_id in Developer Tools > States. If your ESPHome
+#      friendly_name differs, update every `source:` below to match.
+#   2. Merge each top-level block (utility_meter:, sensor:, template:) into the
+#      matching key in configuration.yaml (don't create duplicate keys).
+#   3. Restart HA. Needs a reasonably current HA (utility_meter + template/
+#      trigger sensors; any 2023+ release is fine).
+# ------------------------------------------------------------------
+
+utility_meter:
+  rain_hourly:
+    source: sensor.wl69_weather_station_rain
+    name: Rain This Hour
+    cycle: hourly
+  rain_daily:
+    source: sensor.wl69_weather_station_rain
+    name: Rain Today
+    cycle: daily
+  rain_weekly:
+    source: sensor.wl69_weather_station_rain
+    name: Rain This Week
+    cycle: weekly
+  rain_monthly:
+    source: sensor.wl69_weather_station_rain
+    name: Rain This Month
+    cycle: monthly
+
+# Raw rate of change of the cumulative total, in mm/h. Internal feed only — on an
+# ESP reboot the source drops to 0, so this briefly reads a large NEGATIVE value
+# until the time_window rolls past the reset. The template below clamps that off.
+sensor:
+  - platform: derivative
+    source: sensor.wl69_weather_station_rain
+    name: Rain Intensity Raw
+    unit_time: h
+    # Smooth single-tick jumps; widen if intensity looks too spiky.
+    time_window: "00:15:00"
+    round: 2
+
+# Rain intensity the dashboard/automations should use: the raw rate with reboot
+# spikes and tiny negative noise clamped to 0. "Is it raining hard right now?"
+template:
+  - sensor:
+      - name: Rain Intensity
+        unique_id: wl69_rain_intensity
+        unit_of_measurement: "mm/h"
+        device_class: precipitation_intensity
+        state_class: measurement
+        availability: "{{ states('sensor.rain_intensity_raw') not in ['unknown', 'unavailable'] }}"
+        state: "{{ [states('sensor.rain_intensity_raw') | float(0), 0] | max | round(2) }}"

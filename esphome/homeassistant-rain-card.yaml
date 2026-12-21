@@ -1,0 +1,54 @@
+# WL69 rain — Lovelace dashboard card
+# ------------------------------------------------------------------
+# Paste as a new card: Dashboard > Edit > Add Card > "Manual" (YAML).
+# Entity IDs come from homeassistant-rain.yaml:
+#   utility_meter keys  -> sensor.rain_hourly / _daily / _weekly / _monthly
+#   intensity template  -> sensor.rain_intensity (reboot-spike clamped)
+#   cumulative source   -> sensor.wl69_weather_station_rain
+# Adjust any that differ in Developer Tools > States.
+# ------------------------------------------------------------------
+
+type: vertical-stack
+cards:
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: sensor.rain_daily
+        name: Today
+        icon: mdi:weather-rainy
+      - type: tile
+        entity: sensor.rain_hourly
+        name: This Hour
+        icon: mdi:weather-pouring
+      - type: tile
+        entity: sensor.rain_weekly
+        name: This Week
+        icon: mdi:calendar-week
+      - type: tile
+        entity: sensor.rain_monthly
+        name: This Month
+        icon: mdi:calendar-month
+
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: sensor.rain_intensity
+        name: Intensity
+        icon: mdi:speedometer
+      - type: tile
+        entity: sensor.wl69_weather_station_rain
+        name: Total (lifetime)
+        icon: mdi:cup-water
+
+  - type: history-graph
+    title: Rain — today vs intensity
+    hours_to_show: 24
+    entities:
+      - entity: sensor.rain_daily
+        name: Rain Today
+      - entity: sensor.rain_intensity
+        name: Intensity (mm/h)
