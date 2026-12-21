@@ -2,13 +2,9 @@
  * WL69 LoRa Weather Station -> MQTT bridge (ESP8266 + Adafruit RFM9x)
  * With Home Assistant MQTT Auto-Discovery
  *
- * Skips ESPHome entirely. Uses the proven arduino-LoRa (sandeepmistry) receive
- * path plus PubSubClient to publish all decoded weather data to MQTT, with HA
- * discovery so the entities appear automatically.
- *
- * Why this exists: the ESPHome sx127x component wouldn't deliver packets on the
- * ESP8266, but bare-metal arduino-LoRa receives fine on the same wiring. This
- * firmware is that known-good receiver + WiFi + MQTT.
+ * Uses the proven arduino-LoRa (sandeepmistry) receive path plus PubSubClient
+ * to publish all decoded weather data to MQTT, with HA discovery so the
+ * entities appear automatically.
  *
  * Wiring (ESP8266 / NodeMCU labels) — same as the bare-metal receiver:
  *   SCK=GPIO14(D5)  MISO=GPIO12(D6)  MOSI=GPIO13(D7)   (fixed HSPI)
